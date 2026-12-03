@@ -1349,6 +1349,37 @@ class ColdChainDatabase:
             except Exception:
                 pass
 
+        # Auto-detect halts from waypoints if trip_halts table has no entries
+        if not halts and len(waypoints) >= 2:
+            try:
+                anchor_idx = 0
+                for idx in range(1, len(waypoints)):
+                    a_wp = waypoints[anchor_idx]
+                    c_wp = waypoints[idx]
+                    d_halt = _haversine_meters(float(a_wp["lat"]), float(a_wp["lng"]), float(c_wp["lat"]), float(c_wp["lng"]))
+                    spd_val = float(c_wp.get("speed_kmh") or 0.0)
+                    is_still_halted = (d_halt <= 50.0 or spd_val < 2.0) and idx < len(waypoints) - 1
+                    if not is_still_halted:
+                        end_wp = waypoints[idx - 1] if (d_halt > 50.0 and idx - 1 > anchor_idx) else c_wp
+                        t_start = datetime.fromisoformat(str(a_wp["timestamp"]).replace("Z", "+00:00")).timestamp()
+                        t_end = datetime.fromisoformat(str(end_wp["timestamp"]).replace("Z", "+00:00")).timestamp()
+                        dur_min = round((t_end - t_start) / 60.0)
+                        if dur_min >= 2:
+                            halts.append({
+                                "lat": float(a_wp["lat"]),
+                                "lng": float(a_wp["lng"]),
+                                "duration_minutes": dur_min,
+                                "start_time": a_wp["timestamp"],
+                                "end_time": end_wp["timestamp"],
+                                "start_temp_c": float(a_wp["cargo_temp_c"]) if a_wp.get("cargo_temp_c") is not None else None,
+                                "end_temp_c": float(end_wp["cargo_temp_c"]) if end_wp.get("cargo_temp_c") is not None else None,
+                                "location_name": f"Stop ({float(a_wp['lat']):.4f}, {float(a_wp['lng']):.4f})",
+                            })
+                        anchor_idx = idx
+            except Exception:
+                pass
+        trip["halt_count"] = len(halts)
+
         trip["waypoints"] = waypoints
         trip["halts"] = halts
         return trip

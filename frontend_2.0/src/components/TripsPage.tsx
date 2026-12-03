@@ -77,12 +77,12 @@ export const TripsPage: React.FC<TripsPageProps> = ({
   const [deviceTrips, setDeviceTrips] = useState<TripSummary[]>([]);
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
   const [loadingDeviceTrips, setLoadingDeviceTrips] = useState(false);
-  const [dateFilterMode, setDateFilterMode] = useState<'today' | 'yesterday' | '7d' | 'all' | 'custom'>('today');
+  const [dateFilterMode, setDateFilterMode] = useState<'today' | 'yesterday' | '7d' | '30d' | 'all' | 'custom'>('today');
   const [customDate, setCustomDate] = useState<string>(() => toLocalDateInput(0));
 
   const [tripDetails, setTripDetails] = useState<TripDetails | null>(null);
   const [loadingTrip, setLoadingTrip] = useState(false);
-  const [subtab, setSubtab] = useState<'replay' | 'metrics' | 'geofences' | 'events'>('replay');
+  const [subtab, setSubtab] = useState<'replay' | 'geofences' | 'events'>('replay');
   const [tripViewMode, setTripViewMode] = useState<'map' | '3d' | 'split'>('map');
 
   const [replayIdx, setReplayIdx] = useState(0);
@@ -123,6 +123,8 @@ export const TripsPage: React.FC<TripsPageProps> = ({
       params.set('date', toLocalDateInput(-1));
     } else if (dateFilterMode === '7d') {
       params.set('days', '7');
+    } else if (dateFilterMode === '30d') {
+      params.set('days', '30');
     } else if (dateFilterMode === 'custom' && customDate) {
       params.set('date', customDate);
     }
@@ -247,8 +249,8 @@ export const TripsPage: React.FC<TripsPageProps> = ({
       rawTemp !== null && rawTemp !== undefined && !isNaN(Number(rawTemp))
         ? Number(rawTemp)
         : selectedVehicle.current_temp_c != null
-        ? Number(selectedVehicle.current_temp_c)
-        : 29.0;
+          ? Number(selectedVehicle.current_temp_c)
+          : 29.0;
     const minT = selectedVehicle.target_min_c ?? 2.0;
     const maxT = selectedVehicle.target_max_c ?? 8.0;
     const tempBand =
@@ -257,8 +259,8 @@ export const TripsPage: React.FC<TripsPageProps> = ({
     const speed = isHaltedAtWp
       ? 0
       : currentWp?.speed_kmh != null
-      ? Number(currentWp.speed_kmh)
-      : 0;
+        ? Number(currentWp.speed_kmh)
+        : 0;
     const isAlert = temp > maxT || isHaltedAtWp;
 
     return {
@@ -535,7 +537,6 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                   {(
                     [
                       ['replay', 'Route Map'],
-                      ['metrics', 'Trip Metrics'],
                       ['geofences', 'Geofences'],
                       ['events', 'Halts & Events'],
                     ] as const
@@ -545,8 +546,8 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                       type="button"
                       onClick={() => setSubtab(id)}
                       className={`rounded-md px-3 py-1.5 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${subtab === id
-                          ? 'bg-blue-600 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
                         }`}
                     >
                       {label}
@@ -568,7 +569,8 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                 [
                   ['today', 'Today'],
                   ['yesterday', 'Yesterday'],
-                  ['7d', 'Last 7 Days'],
+                  ['7d', 'This Week'],
+                  ['30d', 'This Month'],
                   ['all', 'All Dates'],
                 ] as const
               ).map(([mode, label]) => (
@@ -581,11 +583,10 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                     if (mode === 'today') setCustomDate(toLocalDateInput(0));
                     if (mode === 'yesterday') setCustomDate(toLocalDateInput(-1));
                   }}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                    dateFilterMode === mode
+                  className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${dateFilterMode === mode
                       ? 'bg-blue-600 text-white shadow-2xs'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
+                    }`}
                 >
                   {label}
                 </button>
@@ -607,80 +608,55 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                     setDateFilterMode('custom');
                   }
                 }}
-                className={`h-8 rounded-md border px-2 font-mono text-xs cursor-pointer ${
-                  dateFilterMode === 'custom'
+                className={`h-8 rounded-md border px-2 font-mono text-xs cursor-pointer ${dateFilterMode === 'custom'
                     ? 'border-blue-600 bg-blue-50 text-blue-900 font-semibold'
                     : 'border-slate-300 bg-white text-slate-700'
-                }`}
+                  }`}
               />
             </div>
           </div>
 
-          {/* Multi-Trip Manifest Selector & Trips Cards Strip */}
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-linear-to-r from-blue-50/70 to-slate-50 p-3.5 text-xs shadow-xs">
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="font-semibold text-slate-800 flex items-center gap-1.5">
-                  <MapPin className="h-3.5 w-3.5 text-blue-600" />
-                  Select Trip Manifest:
-                </span>
-
-                {loadingDeviceTrips ? (
-                  <span className="text-slate-500 font-medium animate-pulse">Loading journey manifests...</span>
-                ) : deviceTrips.length === 0 ? (
-                  <span className="text-slate-500">No past trip records found for this vehicle.</span>
-                ) : (
-                  <div className="relative">
-                    <select
-                      value={selectedTripId || ''}
-                      onChange={(e) => {
-                        setPlaying(false);
-                        setSelectedTripId(e.target.value);
-                      }}
-                      aria-label="Select trip journey"
-                      className="h-8.5 rounded-lg border border-blue-300 bg-white px-3 pr-8 text-xs font-semibold text-slate-900 shadow-xs cursor-pointer hover:border-blue-500 focus:border-blue-600 focus:outline-hidden"
-                    >
-                      {deviceTrips.map((t) => (
-                        <option key={t.trip_id} value={t.trip_id}>
-                          {t.trip_id} · {t.origin} → {t.destination} ({t.status === 'COMPLETED' ? 'COMPLETED' : t.status === 'IN_PROGRESS' ? (((selectedVehicle?.speed_kmh ?? 0) >= 2.0 && selectedVehicle?.connectivity === 'ONLINE') ? '● IN TRANSIT' : '● AT STOP') : t.status})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex items-center gap-2">
-                <span className="rounded-md bg-blue-100/70 px-2.5 py-1 text-[11px] font-mono font-bold text-blue-800 border border-blue-200">
-                  {deviceTrips.length} {deviceTrips.length === 1 ? 'Trip Available' : 'Trips Available'}
-                </span>
-                {selectedTrip && (
-                  <span
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-mono font-bold ${selectedTrip.status === 'COMPLETED'
-                        ? 'bg-slate-100 text-slate-700 border border-slate-300'
-                        : selectedTrip.status === 'IN_PROGRESS'
-                          ? (((selectedVehicle?.speed_kmh ?? 0) >= 2.0 && selectedVehicle?.connectivity === 'ONLINE')
-                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 animate-pulse'
-                            : 'bg-amber-100 text-amber-800 border border-amber-300')
-                          : selectedTrip.status === 'DELAYED'
-                            ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                            : 'bg-slate-200 text-slate-700'
-                      }`}
-                  >
-                    {selectedTrip.status === 'COMPLETED'
-                      ? 'TRIP COMPLETED'
-                      : selectedTrip.status === 'IN_PROGRESS'
-                        ? (((selectedVehicle?.speed_kmh ?? 0) >= 2.0 && selectedVehicle?.connectivity === 'ONLINE')
-                          ? '● LIVE IN TRANSIT'
-                          : '● AT STOP / HALTED')
-                        : selectedTrip.status}
-                  </span>
-                )}
+          {/* Overall Distance Statistics for Selected Period */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="surface-row rounded-lg px-3.5 py-2.5 border border-slate-200/80">
+              <div className="text-[11px] text-slate-500">Overall Distance</div>
+              <div className="mt-0.5 font-mono text-base font-bold text-blue-700 tabular-nums">
+                {deviceTrips.reduce((acc, t) => acc + Number(t.total_distance_km ?? 0), 0).toFixed(1)} km
               </div>
             </div>
+            <div className="surface-row rounded-lg px-3.5 py-2.5 border border-slate-200/80">
+              <div className="text-[11px] text-slate-500">Trips Count</div>
+              <div className="mt-0.5 font-mono text-base font-bold text-slate-900 tabular-nums">
+                {deviceTrips.length}
+              </div>
+            </div>
+            <div className="surface-row rounded-lg px-3.5 py-2.5 border border-slate-200/80">
+              <div className="text-[11px] text-slate-500">Total Duration</div>
+              <div className="mt-0.5 font-mono text-base font-bold text-slate-900 tabular-nums">
+                {deviceTrips.reduce((acc, t) => acc + Number(t.duration_minutes ?? 0), 0)} mins
+              </div>
+            </div>
+            <div className="surface-row rounded-lg px-3.5 py-2.5 border border-slate-200/80">
+              <div className="text-[11px] text-slate-500">Period Avg Speed</div>
+              <div className="mt-0.5 font-mono text-base font-bold text-slate-900 tabular-nums">
+                {deviceTrips.length > 0
+                  ? (deviceTrips.reduce((acc, t) => acc + Number(t.avg_speed_kmh ?? 0), 0) / deviceTrips.length).toFixed(1)
+                  : '0.0'} km/h
+              </div>
+            </div>
+          </div>
 
-            {/* If vehicle has multiple trips today, render individual trip cards */}
-            {deviceTrips.length > 1 && (
+          {/* Trip Cards Strip (Replaced redundant dropdown) */}
+          <div className="space-y-2.5">
+            {loadingDeviceTrips ? (
+              <div className="text-xs text-slate-500 font-medium animate-pulse py-2">
+                Loading trips...
+              </div>
+            ) : deviceTrips.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-xs text-slate-500">
+                No trip records found for this date range.
+              </div>
+            ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                 {deviceTrips.map((t, idx) => {
                   const isSel = t.trip_id === selectedTripId;
@@ -694,8 +670,8 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                         setSelectedTripId(t.trip_id);
                       }}
                       className={`surface-row rounded-xl p-3 text-xs cursor-pointer transition-all border ${isSel
-                          ? 'border-blue-600 bg-blue-50/70 shadow-xs ring-1 ring-blue-600'
-                          : 'border-slate-200 hover:border-blue-300 hover:bg-slate-50'
+                        ? 'border-blue-600 bg-blue-50/70 shadow-xs ring-1 ring-blue-600'
+                        : 'border-slate-200 hover:border-blue-300 hover:bg-slate-50'
                         }`}
                     >
                       <div className="flex items-center justify-between">
@@ -704,10 +680,10 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                         </span>
                         <span
                           className={`rounded px-2 py-0.5 text-[10px] font-bold ${isDone
-                              ? 'bg-slate-100 text-slate-700 border border-slate-300'
-                              : isLive
-                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 animate-pulse'
-                                : 'bg-amber-100 text-amber-800'
+                            ? 'bg-slate-100 text-slate-700 border border-slate-300'
+                            : isLive
+                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 animate-pulse'
+                              : 'bg-amber-100 text-amber-800'
                             }`}
                         >
                           {isDone ? 'COMPLETED' : isLive ? '● LIVE' : t.status}
@@ -718,7 +694,7 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                       </div>
                       <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono text-slate-500">
                         <span>{formatTripTime(t.start_time)} – {formatTripTime(t.end_time)}</span>
-                        <span>{t.total_distance_km ? `${Number(t.total_distance_km).toFixed(1)} km` : ''} · {t.duration_minutes ? `${t.duration_minutes}m` : ''}</span>
+                        <span>{t.total_distance_km ? `${Number(t.total_distance_km).toFixed(1)} km` : '0.0 km'} · {t.duration_minutes ? `${t.duration_minutes}m` : '0m'}</span>
                       </div>
                     </div>
                   );
@@ -737,11 +713,11 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                 {selectedTrip && selectedTrip.status === 'COMPLETED' ? (
                   tripDetails?.mkt_temp_c !== null && tripDetails?.mkt_temp_c !== undefined
                     ? `${Number(tripDetails.mkt_temp_c).toFixed(2)}°C`
-                    : '--.-°C (Standby)'
+                    : '--.-°C'
                 ) : selectedVehicle.current_temp_c !== null && selectedVehicle.current_temp_c !== undefined ? (
                   `${selectedVehicle.current_temp_c.toFixed(2)}°C`
                 ) : (
-                  '--.-°C (Probe Standby)'
+                  '--.-°C'
                 )}
               </div>
             </div>
@@ -752,8 +728,8 @@ export const TripsPage: React.FC<TripsPageProps> = ({
               </div>
               <div className="mt-1 font-mono text-sm font-bold text-slate-900">
                 {selectedTrip && selectedTrip.status === 'COMPLETED'
-                  ? 'COMPLETED · SEALED'
-                  : `${selectedVehicle.connectivity === 'OFFLINE' ? 'AT STOP (Offline)' : selectedVehicle.status} · ${selectedVehicle.security}`}
+                  ? `COMPLETED · ${selectedVehicle.security}`
+                  : `${selectedVehicle.status} · ${selectedVehicle.security}`}
               </div>
             </div>
 
@@ -776,9 +752,7 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                     </span>
                   )
                 ) : (
-                  selectedVehicle.connectivity === 'OFFLINE' || (selectedVehicle.speed_kmh ?? 0) < 0.5
-                    ? '0.0 km/h (Stopped)'
-                    : `${(selectedVehicle.speed_kmh ?? 0).toFixed(1)} km/h`
+                  `${(selectedVehicle.speed_kmh ?? 0).toFixed(1)} km/h`
                 )}
               </div>
             </div>
@@ -842,11 +816,10 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                     type="button"
                     onClick={() => setTripViewMode('map')}
                     aria-pressed={tripViewMode === 'map'}
-                    className={`min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 rounded-md px-3 py-1.5 transition-colors cursor-pointer ${
-                      tripViewMode === 'map'
+                    className={`min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 rounded-md px-3 py-1.5 transition-colors cursor-pointer ${tripViewMode === 'map'
                         ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                      }`}
                   >
                     2D Route Map
                   </button>
@@ -854,11 +827,10 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                     type="button"
                     onClick={() => setTripViewMode('3d')}
                     aria-pressed={tripViewMode === '3d'}
-                    className={`min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 rounded-md px-3 py-1.5 transition-colors cursor-pointer ${
-                      tripViewMode === '3d'
+                    className={`min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 rounded-md px-3 py-1.5 transition-colors cursor-pointer ${tripViewMode === '3d'
                         ? 'bg-white text-blue-700 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                      }`}
                   >
                     3D Time Machine
                   </button>
@@ -866,11 +838,10 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                     type="button"
                     onClick={() => setTripViewMode('split')}
                     aria-pressed={tripViewMode === 'split'}
-                    className={`min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 rounded-md px-3 py-1.5 transition-colors cursor-pointer ${
-                      tripViewMode === 'split'
+                    className={`min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 rounded-md px-3 py-1.5 transition-colors cursor-pointer ${tripViewMode === 'split'
                         ? 'bg-white text-blue-700 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                      }`}
                   >
                     Split View
                   </button>
@@ -953,8 +924,8 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                           type="button"
                           onClick={() => setSpeedMult(mult)}
                           className={`rounded px-2.5 py-1 cursor-pointer ${speedMult === mult
-                              ? 'bg-blue-600 text-white font-semibold'
-                              : 'text-slate-600 hover:text-slate-900'
+                            ? 'bg-blue-600 text-white font-semibold'
+                            : 'text-slate-600 hover:text-slate-900'
                             }`}
                         >
                           {mult}x
@@ -1008,39 +979,6 @@ export const TripsPage: React.FC<TripsPageProps> = ({
             </div>
           )}
 
-          {!loadingTrip && tripDetails && subtab === 'metrics' && (
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 text-xs">
-              {[
-                ['Total Distance', `${Number(tripDetails.total_distance_km ?? 0).toFixed(1)} km`],
-                ['Duration', `${tripDetails.duration_minutes ?? 0} mins`],
-                ['Trip Start Time', formatTripTime(tripDetails.start_time || tripDetails.waypoints[0]?.timestamp)],
-                ['Trip End Time', formatTripTime(tripDetails.end_time || tripDetails.waypoints[tripDetails.waypoints.length - 1]?.timestamp)],
-                [
-                  'Mean Kinetic Temp',
-                  tripDetails.mkt_temp_c != null ? `${Number(tripDetails.mkt_temp_c).toFixed(2)}°C` : '--.-°C (Standby)',
-                ],
-                [
-                  'Min / Max Temp',
-                  tripDetails.min_temp_c != null && tripDetails.max_temp_c != null
-                    ? `${Number(tripDetails.min_temp_c).toFixed(1)}° / ${Number(tripDetails.max_temp_c).toFixed(1)}°C`
-                    : '--.-° / --.-°C (Standby)',
-                ],
-                [
-                  'Avg / Max Speed',
-                  `${Number(tripDetails.avg_speed_kmh ?? 0).toFixed(1)} / ${Number(tripDetails.max_speed_kmh ?? 0).toFixed(0)} km/h`,
-                ],
-                ['Detected Halts', `${tripDetails.halt_count ?? 0}`],
-              ].map(([label, val]) => (
-                <div key={label} className="surface-row rounded-lg p-4">
-                  <div className="text-slate-500">{label}</div>
-                  <div className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums">
-                    {val}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
           {!loadingTrip && tripDetails && subtab === 'geofences' && (
             <div className="space-y-4">
               <form
@@ -1075,13 +1013,21 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                 >
                   <Plus className="h-3.5 w-3.5" /> Add Zone
                 </button>
-                <div className="sm:col-span-5 flex items-center gap-4 text-slate-600">
-                  <span>Device Scope:</span>
-                  <input
+                <div className="sm:col-span-5 flex flex-wrap items-center gap-4 text-slate-600">
+                  <label htmlFor="gf-device-select" className="font-medium">Device Scope:</label>
+                  <select
+                    id="gf-device-select"
                     value={gfDevice}
                     onChange={(e) => setGfDevice(e.target.value)}
-                    className="h-8 w-24 rounded border border-slate-200 bg-white px-2 font-mono text-slate-900"
-                  />
+                    className="h-8 rounded border border-slate-200 bg-white px-2.5 font-mono text-xs text-slate-900 cursor-pointer"
+                  >
+                    <option value="ALL">ALL Vehicles</option>
+                    {fleetRows.map((r) => (
+                      <option key={r.device_id} value={r.device_id}>
+                        {r.device_id} · {r.vehicle_name}
+                      </option>
+                    ))}
+                  </select>
                   <span>Radius (m):</span>
                   <input
                     type="number"

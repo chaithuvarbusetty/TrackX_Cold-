@@ -580,7 +580,11 @@ export default function App() {
       const res = await fetch(
         `/api/v1/telemetry/${encodeURIComponent(deviceId)}/export.csv?${params.toString()}`
       );
-      if (!res.ok) return;
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        window.alert(errBody.detail || `Unable to export CSV for ${deviceId}`);
+        return;
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');

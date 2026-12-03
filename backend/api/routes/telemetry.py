@@ -108,32 +108,32 @@ def build_telemetry_csv(history: List[Dict[str, Any]]) -> str:
 
     for p in history:
         writer.writerow([
-            p.get("seq", 0),
-            p.get("timestamp", ""),
-            p.get("recorded_at_ms", 0),
-            p.get("device_id", ""),
-            p.get("node_id", ""),
-            f"{float(p['cargo_temp_c']):.2f}" if p.get("cargo_temp_c") is not None else "NULL",
-            f"{float(p.get('ambient_temp_c', 0.0)):.2f}",
-            f"{float(p.get('humidity_pct', 0.0)):.1f}",
-            f"{float(p.get('lat', 0.0)):.6f}",
-            f"{float(p.get('lng', 0.0)):.6f}",
-            f"{float(p.get('altitude_m', 0.0)):.1f}",
-            f"{float(p.get('speed_kmh', 0.0)):.1f}",
-            p.get("heading_deg", 0),
-            p.get("satellites", 0),
-            f"{float(p.get('location_accuracy_m', 0.0)):.1f}",
-            p.get("network_rssi_dbm", 0),
-            p.get("lte_csq", 0),
-            p.get("node_rssi_dbm") if p.get("node_rssi_dbm") is not None else "NULL",
+            p.get("seq") or 0,
+            p.get("timestamp") or "",
+            p.get("recorded_at_ms") or 0,
+            p.get("device_id") or "",
+            p.get("node_id") or "",
+            f"{float(p['cargo_temp_c']):.2f}" if p.get("cargo_temp_c") is not None else "",
+            f"{float(p['ambient_temp_c']):.2f}" if p.get("ambient_temp_c") is not None else "",
+            f"{float(p['humidity_pct']):.1f}" if p.get("humidity_pct") is not None else "",
+            f"{float(p['lat']):.6f}" if p.get("lat") is not None else "",
+            f"{float(p['lng']):.6f}" if p.get("lng") is not None else "",
+            f"{float(p['altitude_m']):.1f}" if p.get("altitude_m") is not None else "0.0",
+            f"{float(p['speed_kmh']):.1f}" if p.get("speed_kmh") is not None else "0.0",
+            p.get("heading_deg") or 0,
+            p.get("satellites") or 0,
+            f"{float(p['location_accuracy_m']):.1f}" if p.get("location_accuracy_m") is not None else "0.0",
+            p.get("network_rssi_dbm") if p.get("network_rssi_dbm") is not None else 0,
+            p.get("lte_csq") if p.get("lte_csq") is not None else 0,
+            p.get("node_rssi_dbm") if p.get("node_rssi_dbm") is not None else "",
             "TRUE" if p.get("node_connected") else "FALSE",
-            p.get("door_status", "SEALED"),
+            p.get("door_status") or "SEALED",
             "TRUE" if p.get("tamper") else "FALSE",
-            f"{float(p.get('battery_pct', 0.0)):.1f}",
+            f"{float(p['battery_pct']):.1f}" if p.get("battery_pct") is not None else "0.0",
             "TRUE" if p.get("compressor_active") else "FALSE",
-            f"{float(p.get('distance_km', 0.0)):.3f}",
-            p.get("address", ""),
-            p.get("sub_area", ""),
+            f"{float(p['distance_km']):.3f}" if p.get("distance_km") is not None else "0.000",
+            p.get("address") or "",
+            p.get("sub_area") or "",
             p.get("geofence_name") or "None",
             "TRUE" if p.get("geofence_inside") else "FALSE"
         ])
@@ -353,7 +353,7 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
     else:
         node_rssi = None
 
-    geo_res = evaluate_geofences(lat, lng, coldchain_engine.geofences)
+    geo_res = evaluate_geofences(lat, lng, coldchain_engine.geofences, device_id=dev_id)
 
     packet = {
         "seq": seq,
@@ -510,6 +510,30 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
                 dev_id, "Low Battery",
                 f"Power Warning on {dev.get('vehicle_name', dev_id)}: Battery down to {battery:.1f}%.",
                 "HIGH", "Connect tracker to vehicle 12V/24V power bus.",
+                now_ms
+            )
+            if al:
+                new_alerts.append(al)
+
+        # Geofence Enter / Exit alert evaluation per device
+        prev_inside = bool(last_pkt.get("geofence_inside", False)) if last_pkt else False
+        prev_gf_name = last_pkt.get("geofence_name") if last_pkt else None
+        curr_inside = bool(packet.get("geofence_inside", False))
+        curr_gf_name = packet.get("geofence_name")
+        if curr_inside and not prev_inside and curr_gf_name:
+            al = coldchain_engine._maybe_create_alert(
+                dev_id, "Geofence Entered",
+                f"{dev.get('vehicle_name', dev_id)} entered geofence zone '{curr_gf_name}'.",
+                "MEDIUM", f"Unit crossed into perimeter '{curr_gf_name}' at {address}.",
+                now_ms
+            )
+            if al:
+                new_alerts.append(al)
+        elif prev_inside and not curr_inside and prev_gf_name:
+            al = coldchain_engine._maybe_create_alert(
+                dev_id, "Geofence Exited",
+                f"{dev.get('vehicle_name', dev_id)} exited geofence zone '{prev_gf_name}'.",
+                "HIGH", f"Unit departed perimeter '{prev_gf_name}' toward {address}.",
                 now_ms
             )
             if al:

@@ -212,11 +212,14 @@ def point_in_polygon(lat: float, lng: float, coords: List[List[float]]) -> bool:
     return inside
 
 
-def evaluate_geofences(lat: Optional[float], lng: Optional[float], geofences: List[Dict[str, Any]]) -> Dict[str, Any]:
+def evaluate_geofences(lat: Optional[float], lng: Optional[float], geofences: List[Dict[str, Any]], device_id: Optional[str] = None) -> Dict[str, Any]:
     if lat is None or lng is None:
         return {"inside": False, "geofence_name": None, "geofence_id": None}
     for gf in geofences:
         if not gf.get("enabled", True):
+            continue
+        gf_dev = str(gf.get("device_id") or "ALL").strip()
+        if device_id and gf_dev not in ("ALL", "", device_id):
             continue
         geom = gf.get("geometry", {})
         gtype = geom.get("type", "CIRCLE").upper()
