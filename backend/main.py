@@ -115,6 +115,7 @@ _PUBLIC_HARDWARE_PATHS = {
 _PUBLIC_AUTH_PATHS = {
     "/api/v1/health",
     "/api/v1/auth/login",
+    "/api/v1/auth/register",
     "/api/v1/auth/logout",
     "/api/v1/auth/me",
 }
@@ -151,6 +152,9 @@ async def security_and_auth_middleware(request: Request, call_next):
     if path == "/api/v1/auth/login" and method == "POST":
         if not _check_rate_limit(f"login:{client_ip}", limit=10, window_sec=60.0):
             return JSONResponse(status_code=429, content={"detail": "Too many login attempts. Try again in 1 minute."})
+    elif path == "/api/v1/auth/register" and method == "POST":
+        if not _check_rate_limit(f"register:{client_ip}", limit=5, window_sec=60.0):
+            return JSONResponse(status_code=429, content={"detail": "Too many registration attempts. Try again in 1 minute."})
     elif path == "/api/v1/db/benchmark" and method == "POST":
         if not _check_rate_limit(f"bench:{client_ip}", limit=5, window_sec=60.0):
             return JSONResponse(status_code=429, content={"detail": "Benchmark rate limit exceeded."})

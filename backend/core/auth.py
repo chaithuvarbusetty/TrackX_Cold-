@@ -95,13 +95,17 @@ def verify_session_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
 
 
 def authenticate_user(username: str, password: str) -> Optional[Dict[str, str]]:
-    """Validates login credentials against ADMIN_USERNAME and ADMIN_PASSWORD_HASH."""
+    """Validates login credentials against ADMIN_USERNAME/.env or the users database table."""
+    uname = username.strip()
     expected_user = os.environ.get("ADMIN_USERNAME", "admin").strip()
     stored_hash = os.environ.get("ADMIN_PASSWORD_HASH", "").strip()
-    if not stored_hash:
+    if stored_hash and hmac.compare_digest(uname, expected_user):
+        if verify_password(password, stored_hash):
+            return {"username": expected_user, "role": "admin"}
         return None
-    if not hmac.compare_digest(username.strip(), expected_user):
-        return None
-    if not verify_password(password, stored_hash):
-        return None
-    return {"username": expected_user, "role": "admin"}
+
+    from ..database.coldchain_db import coldchain_db
+    db_user = coldchain_db.get_user(uname)
+    if db_user and verify_password(password, str(db_user["password_hash"])):
+        return {"username": str(db_user["username"]), "role": str(db_user.get("role") or "operator")}
+    return None

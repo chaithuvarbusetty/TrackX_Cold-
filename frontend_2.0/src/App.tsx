@@ -140,7 +140,10 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [loginUsername, setLoginUsername] = useState('');
+  const [registerEmail, setRegisterEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginSubmitting, setLoginSubmitting] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
@@ -364,22 +367,50 @@ export default function App() {
     setLoginSubmitting(true);
     setLoginError(null);
     try {
-      const res = await fetch('/api/v1/auth/login', {
+      if (authTab === 'register') {
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(registerEmail.trim())) {
+          throw new Error('Please enter a valid email address');
+        }
+        if (loginPassword.length < 8) {
+          throw new Error('Password must be at least 8 characters');
+        }
+        if (!/[A-Z]/.test(loginPassword) || !/[a-z]/.test(loginPassword) || !/[0-9]/.test(loginPassword)) {
+          throw new Error('Password must include uppercase, lowercase, and a number');
+        }
+        if (loginPassword !== confirmPassword) {
+          throw new Error('Passwords do not match');
+        }
+      }
+      const endpoint = authTab === 'register' ? '/api/v1/auth/register' : '/api/v1/auth/login';
+      const payload = authTab === 'register'
+        ? {
+            username: loginUsername.trim(),
+            email: registerEmail.trim().toLowerCase(),
+            password: loginPassword,
+          }
+        : {
+            username: loginUsername.trim(),
+            password: loginPassword,
+          };
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: loginUsername.trim(),
-          password: loginPassword,
-        }),
+        body: JSON.stringify(payload),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(body.detail || 'Invalid username or password');
+        const msg = typeof body.detail === 'string'
+          ? body.detail
+          : Array.isArray(body.detail)
+            ? body.detail.map((d: any) => d.msg || 'Invalid input').join(', ')
+            : 'Authentication failed';
+        throw new Error(msg);
       }
       setLoginPassword('');
+      setConfirmPassword('');
       setAuthenticated(true);
     } catch (err) {
-      setLoginError(err instanceof Error ? err.message : 'Sign in failed');
+      setLoginError(err instanceof Error ? err.message : 'Authentication failed');
     } finally {
       setLoginSubmitting(false);
     }
@@ -615,6 +646,14 @@ export default function App() {
   );
 
   const activeForecast = useMemo(() => {
+    const selectedRow = overview?.fleet_table.find((r) => r.device_id === selectedDeviceId);
+    if (selectedRow?.connectivity === 'OFFLINE') {
+      return computeClientForecast(
+        [],
+        selectedDevice?.target_min_c ?? 2,
+        selectedDevice?.target_max_c ?? 8
+      );
+    }
     const samples = selectedHistory
       .slice(-12)
       .filter((h): h is typeof h & { cargo_temp_c: number } => h.cargo_temp_c != null && !isNaN(Number(h.cargo_temp_c)))
@@ -627,7 +666,7 @@ export default function App() {
       selectedDevice?.target_min_c ?? 2,
       selectedDevice?.target_max_c ?? 8
     );
-  }, [selectedHistory, selectedDevice]);
+  }, [overview, selectedDeviceId, selectedHistory, selectedDevice]);
 
   const mapsConfigValue = useMemo(
     () => ({ googleMapsApiKey, quotaExceeded, authFailed }),
@@ -644,74 +683,159 @@ export default function App() {
 
   if (!authenticated) {
     return (
-      <div className="relative min-h-screen app-backdrop-canvas flex items-center justify-center p-4 overflow-hidden">
+      <div
+        className="relative min-h-screen bg-[#07182f] bg-cover bg-center flex items-center justify-center p-4 overflow-hidden"
+        style={{ backgroundImage: "url('/assets/login-bg.jpg')" }}
+      >
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_left,rgba(14,165,233,0.16),transparent_48%),radial-gradient(circle_at_bottom_right,rgba(37,99,235,0.14),transparent_50%)]"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#041022]/75 via-[#07182f]/60 to-[#041022]/85"
         />
-        <div className="relative z-10 w-full max-w-md space-y-5">
-          <div className="text-center space-y-2">
-            <div className="inline-flex items-center gap-2 rounded-full border border-sky-300/60 bg-white/85 px-3 py-1 text-[11px] font-mono font-semibold text-sky-800 shadow-2xs backdrop-blur-xs">
-              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-              2.0°C – 8.0°C GDP COLD CHAIN MANAGEMENT SYSTEM
-            </div>
-            <h1 className="font-display text-3xl font-bold tracking-tight text-slate-900">
-              Cold<span className="text-sky-600">Chain</span> CMS
+        <div className="relative z-10 w-full max-w-sm space-y-6">
+          <div className="text-center space-y-1.5">
+            <h1 className="font-display text-3xl font-bold tracking-tight text-white">
+              Cold<span className="text-sky-400">Chain</span> CMS
             </h1>
-            <p className="text-xs text-slate-600">
-              Real-Time Pharmaceutical Fleet Telemetry, Thermal Compliance &amp; Route Intelligence
+            <p className="text-xs text-slate-300">
+              Fleet Telemetry &amp; Route Intelligence
             </p>
           </div>
 
-          <div className="surface-panel rounded-2xl border border-slate-200/90 bg-white/95 p-7 shadow-xl backdrop-blur-md">
-            <div className="flex items-center gap-3 border-b border-slate-200 pb-4">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/15 text-sky-700 shrink-0">
-                <Lock className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="font-display text-base font-bold text-slate-900">
-                  Admin Sign In
-                </h2>
-                <p className="text-xs text-slate-500">Enter authorized credentials to access live fleet data</p>
+          <div className="rounded-2xl border border-white/15 bg-white/95 p-7 shadow-2xl backdrop-blur-md">
+            <div className="flex items-center justify-between border-b border-slate-200/80 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/15 text-sky-600 shrink-0">
+                  <Lock className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900">
+                    {authTab === 'login' ? 'Sign In' : 'Create Account'}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {authTab === 'login' ? 'Access live fleet telemetry' : 'Register a new operator account'}
+                  </p>
+                </div>
               </div>
             </div>
 
-            <form onSubmit={handleLogin} className="mt-5 space-y-4 text-xs">
+            <div className="mt-4 grid grid-cols-2 rounded-lg bg-slate-100 p-1 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthTab('login');
+                  setLoginError(null);
+                }}
+                className={`rounded-md py-1.5 transition-colors cursor-pointer ${
+                  authTab === 'login'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthTab('register');
+                  setLoginError(null);
+                }}
+                className={`rounded-md py-1.5 transition-colors cursor-pointer ${
+                  authTab === 'register'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Register
+              </button>
+            </div>
+
+            <form onSubmit={handleLogin} className="mt-4 space-y-4 text-xs">
               {loginError && (
                 <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-rose-700 font-medium">
                   {loginError}
                 </div>
               )}
               <div>
-                <label className="mb-1.5 block font-semibold text-slate-700">Admin ID / Username</label>
+                <label className="mb-1.5 block font-semibold text-slate-700">
+                  {authTab === 'register' ? 'Username' : 'Username or Email'}
+                </label>
                 <input
                   type="text"
                   required
+                  minLength={authTab === 'register' ? 3 : 1}
                   autoComplete="username"
-                  placeholder="Enter admin username"
+                  placeholder={authTab === 'register' ? 'Choose a username (3+ chars)' : 'Enter username or email'}
                   value={loginUsername}
                   onChange={(e) => setLoginUsername(e.target.value)}
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
                 />
               </div>
+              {authTab === 'register' && (
+                <div>
+                  <label className="mb-1.5 block font-semibold text-slate-700">Email</label>
+                  <input
+                    type="email"
+                    required
+                    autoComplete="email"
+                    placeholder="you@company.com"
+                    value={registerEmail}
+                    onChange={(e) => setRegisterEmail(e.target.value)}
+                    className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
+                  />
+                </div>
+              )}
               <div>
                 <label className="mb-1.5 block font-semibold text-slate-700">Password</label>
                 <input
                   type="password"
                   required
-                  autoComplete="current-password"
-                  placeholder="Enter password"
+                  minLength={authTab === 'register' ? 8 : 1}
+                  autoComplete={authTab === 'register' ? 'new-password' : 'current-password'}
+                  placeholder={authTab === 'register' ? 'Min 8 chars, A-Z, a-z, 0-9' : 'Enter password'}
                   value={loginPassword}
                   onChange={(e) => setLoginPassword(e.target.value)}
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
                 />
               </div>
+              {authTab === 'register' && (
+                <>
+                  <div>
+                    <label className="mb-1.5 block font-semibold text-slate-700">Confirm Password</label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      placeholder="Re-enter password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-50 border border-slate-200 p-2.5 text-[11px]">
+                    <span className={loginPassword.length >= 8 ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
+                      {loginPassword.length >= 8 ? '✓' : '○'} 8+ characters
+                    </span>
+                    <span className={/[A-Z]/.test(loginPassword) && /[a-z]/.test(loginPassword) ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
+                      {/[A-Z]/.test(loginPassword) && /[a-z]/.test(loginPassword) ? '✓' : '○'} Upper &amp; lower case
+                    </span>
+                    <span className={/[0-9]/.test(loginPassword) ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
+                      {/[0-9]/.test(loginPassword) ? '✓' : '○'} At least 1 number
+                    </span>
+                    <span className={confirmPassword.length > 0 && loginPassword === confirmPassword ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
+                      {confirmPassword.length > 0 && loginPassword === confirmPassword ? '✓' : '○'} Passwords match
+                    </span>
+                  </div>
+                </>
+              )}
               <button
                 type="submit"
                 disabled={loginSubmitting}
                 className="w-full rounded-lg bg-sky-600 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-sky-700 disabled:opacity-50 cursor-pointer transition-colors"
               >
-                {loginSubmitting ? 'Signing In...' : 'Sign In to Command Center'}
+                {loginSubmitting
+                  ? (authTab === 'register' ? 'Creating Account...' : 'Signing In...')
+                  : (authTab === 'register' ? 'Create Account' : 'Sign In')}
               </button>
             </form>
           </div>

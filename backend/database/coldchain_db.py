@@ -449,6 +449,14 @@ class ColdChainDatabase:
             CREATE INDEX IF NOT EXISTS idx_alerts_dev_status_ts
                 ON alerts (device_id, status, created_at_ms DESC);
 
+            CREATE TABLE IF NOT EXISTS users (
+                username TEXT PRIMARY KEY,
+                email TEXT,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'operator',
+                created_at_ms INTEGER NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_alerts_device_ts
                 ON alerts (device_id, created_at_ms DESC);
 
@@ -468,6 +476,13 @@ class ColdChainDatabase:
                 last_notified_at_ms INTEGER
             );
             """)
+            if self.is_postgres:
+                conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT;")
+            else:
+                cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
+                if "email" not in cols:
+                    conn.execute("ALTER TABLE users ADD COLUMN email TEXT;")
+            conn.commit()
 
     def track_latency(self, latency_ms: float):
         self.recent_latencies.append(latency_ms)
@@ -491,6 +506,37 @@ class ColdChainDatabase:
             self._active_trip_cache.clear()
 
     # --- DEVICES ---
+    def get_user(self, identifier: str) -> Optional[Dict[str, Any]]:
+        ident = identifier.strip()
+        with self.get_connection() as conn:
+            cur = conn.execute(
+                "SELECT username, email, password_hash, role, created_at_ms FROM users WHERE username = ? OR LOWER(email) = LOWER(?)",
+                (ident, ident),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+    def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            cur = conn.execute(
+                "SELECT username, email, role FROM users WHERE LOWER(email) = LOWER(?)",
+                (email.strip(),),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+    def create_user(self, username: str, email: str, password_hash: str, role: str = "operator") -> Dict[str, Any]:
+        now_ms = int(time.time() * 1000)
+        uname = username.strip()
+        mail = email.strip().lower()
+        with self.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO users (username, email, password_hash, role, created_at_ms) VALUES (?, ?, ?, ?, ?)",
+                (uname, mail, password_hash, role, now_ms),
+            )
+            conn.commit()
+        return {"username": uname, "email": mail, "role": role, "created_at_ms": now_ms}
+
     def get_devices(self) -> List[Dict[str, Any]]:
         now = time.time()
         if self._devices_cache is not None and (now - self._devices_cache_ts < 60.0):
@@ -815,7 +861,7 @@ class ColdChainDatabase:
                     last_seen_str = f"{age_sec // 3600}h ago"
 
             raw_temp = r["cargo_temp_c"]
-            temp = float(raw_temp) if raw_temp is not None else None
+            temp = float(raw_temp) if (is_online and raw_temp is not None) else None
             min_c = float(r["target_min_c"])
             max_c = float(r["target_max_c"])
             door = "OPEN" if str(r["door_status"]) == "OPEN" else ("SEALED" if str(r["door_status"]) == "SEALED" else "Standby")
@@ -825,7 +871,7 @@ class ColdChainDatabase:
             health_rating = "GOOD" if health_score >= 85 else ("FAIR" if health_score >= 65 else ("POOR" if health_score >= 45 else "CRITICAL"))
 
             try:
-                history_temps = json.loads(str(r["history_temps_json"] or "[]"))
+                history_temps = json.loads(str(r["history_temps_json"] or "[]")) if is_online else []
             except Exception:
                 history_temps = [temp] if temp is not None else []
 
@@ -835,7 +881,7 @@ class ColdChainDatabase:
 
             lat_val = float(r["lat"]) if r.get("lat") is not None else None
             lng_val = float(r["lng"]) if r.get("lng") is not None else None
-            amb_val = float(r["ambient_temp_c"]) if r.get("ambient_temp_c") is not None else None
+            amb_val = float(r["ambient_temp_c"]) if (is_online and r.get("ambient_temp_c") is not None) else None
 
             result.append({
                 "device_id": str(r["device_id"]),
@@ -860,8 +906,8 @@ class ColdChainDatabase:
                 "status": status,
                 "health_score": health_score,
                 "health_rating": health_rating,
-                "predicted_temp_30m_c": float(r["predicted_temp_30m_c"]) if r.get("predicted_temp_30m_c") is not None else None,
-                "excursion_risk_pct": float(r["excursion_risk_pct"] or 0.0),
+                "predicted_temp_30m_c": float(r["predicted_temp_30m_c"]) if (is_online and r.get("predicted_temp_30m_c") is not None) else None,
+                "excursion_risk_pct": float(r["excursion_risk_pct"] or 0.0) if is_online else 0.0,
                 "distance_km": float(r["distance_km"] or 0.0),
                 "address": str(r["address"] or "Awaiting Telemetry"),
                 "geofence_name": str(r["geofence_name"]) if r.get("geofence_name") else None,
