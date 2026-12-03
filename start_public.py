@@ -232,8 +232,9 @@ def main():
                 subprocess.run(f"taskkill /F /T /PID {tunnel_proc.pid}", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if backend_proc:
                 subprocess.run(f"taskkill /F /T /PID {backend_proc.pid}", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            backend_log.flush()
-            backend_log.close()
+            if backend_log and not backend_log.closed:
+                backend_log.flush()
+                backend_log.close()
         except Exception:
             pass
         print("Done. Goodbye!", flush=True)

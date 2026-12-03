@@ -57,7 +57,7 @@ export const TwinWorldPage: React.FC<TwinWorldPageProps> = ({
   const [soundMuted, setSoundMuted] = useState<boolean>(() => isAudioMuted());
   const [phoneDrawerOpen, setPhoneDrawerOpen] = useState<boolean>(false);
   const [activeDockTab, setActiveDockTab] = useState<'industries' | 'cameras' | 'scenarios' | 'environment'>('industries');
-  const [dockCollapsed, setDockCollapsed] = useState<boolean>(false);
+  const [dockCollapsed, setDockCollapsed] = useState<boolean>(true);
 
   // New Features State
   const [weather, setWeather] = useState<WeatherType>('clear');
@@ -224,7 +224,7 @@ export const TwinWorldPage: React.FC<TwinWorldPageProps> = ({
       </div>
 
       {/* Top Floating Control Bar */}
-      <div className="absolute top-3 inset-x-3 sm:top-4 sm:inset-x-4 pointer-events-none flex flex-wrap items-center justify-between gap-3 z-30">
+      <div className="absolute top-3 inset-x-3 sm:top-4 sm:inset-x-4 pointer-events-none flex items-center justify-between gap-2 z-30">
         {/* Left: Mode Switch & Live Readings */}
         <div className="pointer-events-auto flex items-center gap-2 bg-slate-900/90 backdrop-blur-md border border-white/10 rounded-2xl p-1.5 shadow-xl">
           {/* Mode Pill Toggle */}
@@ -249,7 +249,7 @@ export const TwinWorldPage: React.FC<TwinWorldPageProps> = ({
               }`}
             >
               <Sparkles className="h-3 w-3" />
-              <span>Client Demo Sim</span>
+              <span>Simulation</span>
             </button>
           </div>
 
@@ -282,7 +282,7 @@ export const TwinWorldPage: React.FC<TwinWorldPageProps> = ({
               className="group flex items-center gap-2 px-4 py-2 rounded-2xl bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 text-white text-xs font-bold shadow-lg shadow-blue-900/40 hover:scale-105 active:scale-95 transition-all cursor-pointer border border-white/20 animate-pulse"
             >
               <Play className="h-4 w-4 fill-current text-white group-hover:scale-110 transition-transform" />
-              <span>Play Client Tour (90s)</span>
+              <span>Auto Tour (90s)</span>
             </button>
           ) : (
             <div className="flex items-center gap-2 bg-slate-900/95 backdrop-blur-md border border-purple-500/50 rounded-2xl px-3 py-1.5 shadow-2xl">
@@ -377,7 +377,7 @@ export const TwinWorldPage: React.FC<TwinWorldPageProps> = ({
         <div className="absolute top-20 inset-x-4 pointer-events-none flex flex-col items-center z-30">
           <div className="pointer-events-auto bg-slate-900/95 backdrop-blur-md border border-purple-500/50 rounded-2xl px-5 py-3 shadow-2xl max-w-2xl text-center">
             <div className="text-xs font-bold text-purple-300 uppercase tracking-wider mb-1">
-              Client Guided Presentation
+              Guided System Tour
             </div>
             <div className="text-sm font-semibold text-white leading-snug">
               {tour.currentStage.subtitle}

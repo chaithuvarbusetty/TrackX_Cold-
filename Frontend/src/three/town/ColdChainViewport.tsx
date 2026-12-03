@@ -448,6 +448,8 @@ export const ColdChainViewport: React.FC<ColdChainViewportProps> = ({
     }
 
     let autoIrActive = false;
+    let autoIrStuckTimer = 0;
+    let autoIrCooldown = 0;
     let lastReportedIrState = false;
 
     function tick() {
@@ -507,9 +509,9 @@ export const ColdChainViewport: React.FC<ColdChainViewportProps> = ({
       const frontBumperZ = curTruckZ + _tan.z * 5.2;
 
       let closestDetectedM: number | null = null;
-      if (m.phase === 'in_transit') {
-        const detectRangeM = autoIrActive ? 15.8 : 13.5;
-        const detectLatM = autoIrActive ? 3.05 : 2.7;
+      if (m.phase === 'in_transit' && autoIrCooldown <= 0) {
+        const detectRangeM = 11.5;
+        const detectLatM = 1.85;
         for (let vi = 0; vi < town.trafficVehicles.length; vi++) {
           const veh = town.trafficVehicles[vi];
           const vx = veh.root.position.x - frontBumperX;
@@ -517,7 +519,7 @@ export const ColdChainViewport: React.FC<ColdChainViewportProps> = ({
           const ahead = vx * _tan.x + vz * _tan.z;
           const lat = Math.abs(vx * _side.x + vz * _side.z);
           const gapM = ahead - veh.lengthM * 0.5;
-          if (gapM > -2.5 && gapM < detectRangeM && lat < detectLatM) {
+          if (gapM > -1.5 && gapM < detectRangeM && lat < detectLatM) {
             const clampedM = Math.max(1.2, Number(gapM.toFixed(1)));
             if (closestDetectedM === null || clampedM < closestDetectedM) {
               closestDetectedM = clampedM;
@@ -526,12 +528,26 @@ export const ColdChainViewport: React.FC<ColdChainViewportProps> = ({
         }
       }
 
+      if (autoIrCooldown > 0) {
+        autoIrCooldown = Math.max(0, autoIrCooldown - delta);
+      }
       autoIrActive = closestDetectedM !== null;
+      if (autoIrActive) {
+        autoIrStuckTimer += delta;
+        // Deadlock prevention: if blocked for >2.8s, enter a 2.5s bypass window so the truck never stays frozen
+        if (autoIrStuckTimer >= 2.8) {
+          autoIrStuckTimer = 0;
+          autoIrCooldown = 2.5;
+          autoIrActive = false;
+        }
+      } else {
+        autoIrStuckTimer = 0;
+      }
       const combinedIrAlert = autoIrActive || ir.alertActive;
 
       if (ir.stopped) {
         ir.timer += delta;
-        if (ir.timer >= 6.8) {
+        if (ir.timer >= 3.5) {
           irHazardRef.current = { stopped: false, alertActive: false, timer: 0 };
         }
       }

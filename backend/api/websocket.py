@@ -14,6 +14,7 @@ import logging
 from typing import List, Dict, Any
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from ..core.auth import SESSION_COOKIE_NAME, verify_session_token
 from ..database.coldchain_db import coldchain_db
 from ..services.coldchain_engine import coldchain_engine
 
@@ -24,11 +25,10 @@ websocket_router = APIRouter(tags=["WebSocket"])
 class WebSocketManager:
     def __init__(self):
         self.active_connections: Dict[WebSocket, str] = {}  # ws -> selected_device_id
-        self.active_selected_device: str = "GW-001"
 
     async def connect(self, ws: WebSocket):
         await ws.accept()
-        self.active_connections[ws] = self.active_selected_device
+        self.active_connections[ws] = "GW-001"
         logger.info(f"WebSocket client connected. Total clients: {len(self.active_connections)}")
 
         # Send initial fleet state
@@ -52,23 +52,25 @@ class WebSocketManager:
     def set_client_device(self, ws: WebSocket, device_id: str):
         if ws in self.active_connections:
             self.active_connections[ws] = device_id
-        self.active_selected_device = device_id
 
     async def broadcast(self, message: Dict[str, Any]):
         dead_sockets: List[WebSocket] = []
         is_tick = message.get("type") == "TELEMETRY_TICK" and "tick" in message
+        packet_cache: Dict[str, Any] = {}
 
         for ws, selected_dev in list(self.active_connections.items()):
             try:
                 if is_tick:
-                    dev_packet = coldchain_db.get_latest_packet(selected_dev)
+                    if selected_dev not in packet_cache:
+                        packet_cache[selected_dev] = coldchain_db.get_latest_packet(selected_dev)
+                    dev_packet = packet_cache[selected_dev]
                     tick_payload = dict(message)
                     tick_payload["tick"] = dict(message["tick"])
                     tick_payload["tick"]["selected_packet"] = dev_packet
                     await ws.send_text(json.dumps(tick_payload))
                 else:
                     await ws.send_text(json.dumps(message))
-            except Exception as e:
+            except Exception:
                 dead_sockets.append(ws)
 
         for ws in dead_sockets:
@@ -81,6 +83,10 @@ coldchain_engine.register_broadcast_callback(manager.broadcast)
 
 @websocket_router.websocket("/ws/telemetry")
 async def websocket_telemetry_endpoint(websocket: WebSocket):
+    token = websocket.cookies.get(SESSION_COOKIE_NAME)
+    if not verify_session_token(token):
+        await websocket.close(code=1008)
+        return
     await manager.connect(websocket)
     try:
         while True:

@@ -26,6 +26,17 @@ interface ThermalStatusPageProps {
   onNavigateModule: (mod: ModuleId, openDetail?: boolean) => void;
   onExportCsv: (deviceId: string) => void;
   forecast: TemperatureForecast;
+  nowMs?: number;
+}
+
+function formatLiveAge(lastSeenMs?: number, nowMs?: number): { label: string; fresh: boolean } {
+  if (!lastSeenMs || lastSeenMs <= 0) return { label: 'No packets yet', fresh: false };
+  const refNow = nowMs && nowMs > 0 ? nowMs : Date.now();
+  const sec = Math.max(0, Math.floor((refNow - lastSeenMs) / 1000));
+  if (sec < 60) return { label: `Updated ${sec}s ago`, fresh: sec <= 15 };
+  const min = Math.floor(sec / 60);
+  if (min < 60) return { label: `Updated ${min}m ${sec % 60}s ago`, fresh: false };
+  return { label: `Updated ${Math.floor(min / 60)}h ago`, fresh: false };
 }
 
 export const ThermalStatusPage: React.FC<ThermalStatusPageProps> = ({
@@ -35,6 +46,7 @@ export const ThermalStatusPage: React.FC<ThermalStatusPageProps> = ({
   onNavigateModule,
   onExportCsv,
   forecast,
+  nowMs,
 }) => {
   const { fleet_table, temperature_trend_24h, total_db_rows } = overview;
   const activeIdx = Math.max(
@@ -319,8 +331,19 @@ export const ThermalStatusPage: React.FC<ThermalStatusPageProps> = ({
           </div>
 
           <div className="surface-row rounded-lg p-4 lg:col-span-3">
-            <div className="text-xs font-semibold text-blue-700">
-              2. Live Chamber Reading
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-blue-700">
+                2. Live Chamber Reading
+              </span>
+              {(() => {
+                const age = formatLiveAge(currentRow.last_seen_ms, nowMs);
+                return (
+                  <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${age.fresh ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-600 border border-slate-200'}`}>
+                    <span className={`h-1.5 w-1.5 rounded-full ${age.fresh ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+                    {age.label}
+                  </span>
+                );
+              })()}
             </div>
             <div className="mt-1 flex items-baseline gap-2.5 font-mono tabular-nums">
               <span className="text-2xl font-bold text-slate-900">

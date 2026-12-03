@@ -25,6 +25,18 @@ interface LiveTrackingPageProps {
   onExportCsv: (deviceId: string) => void;
   geofences: GeofenceRecord[];
   liveHistory?: TelemetryPoint[];
+  nowMs?: number;
+}
+
+function formatPacketAge(lastSeenMs?: number, nowMs?: number): { label: string; fresh: boolean } {
+  if (!lastSeenMs || lastSeenMs <= 0) return { label: 'No packets yet', fresh: false };
+  const refNow = nowMs && nowMs > 0 ? nowMs : Date.now();
+  const sec = Math.max(0, Math.floor((refNow - lastSeenMs) / 1000));
+  if (sec < 60) return { label: `${sec}s ago`, fresh: sec <= 15 };
+  const min = Math.floor(sec / 60);
+  if (min < 60) return { label: `${min}m ${sec % 60}s ago`, fresh: false };
+  const hr = Math.floor(min / 60);
+  return { label: `${hr}h ago`, fresh: false };
 }
 
 const VEHICLE_SHAPE_LEGEND: Array<{
@@ -67,6 +79,7 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
   onExportCsv,
   geofences,
   liveHistory = [],
+  nowMs,
 }) => {
   const { kpis, fleet_table } = overview;
   const focused: FleetTableRow | undefined =
@@ -289,6 +302,15 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
                   </span>
                   <span>{focused.speed_kmh ? focused.speed_kmh.toFixed(1) : '0.0'} km/h</span>
                   <span>Door: {focused.security === 'OPEN' ? 'BREACH (OPEN)' : 'SEALED'}</span>
+                  {(() => {
+                    const age = formatPacketAge(focused.last_seen_ms, nowMs);
+                    return (
+                      <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${age.fresh ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-600 border border-slate-200'}`}>
+                        <span className={`h-1.5 w-1.5 rounded-full ${age.fresh ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+                        Updated {age.label}
+                      </span>
+                    );
+                  })()}
                   {focused.device_id === 'GW-001' && (
                     <span className="text-cyan-700 font-semibold">IMEI: 860738070471994 · GPS Acc: ±20.4m</span>
                   )}
@@ -387,11 +409,14 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
                   <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-700">
                     <div className="flex items-center gap-1.5 truncate max-w-[170px]">
                       <span className="truncate">{row.address || 'Awaiting GPS Fix'}</span>
-                      {isReal && (
-                        <span className={`text-[9px] font-mono px-1 rounded ${row.node_connected ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>
-                          {row.node_connected ? 'Probe Linked' : 'Probe Null'}
-                        </span>
-                      )}
+                      {(() => {
+                        const age = formatPacketAge(row.last_seen_ms, nowMs);
+                        return (
+                          <span className={`text-[9px] font-mono px-1 rounded shrink-0 ${age.fresh ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>
+                            {age.label}
+                          </span>
+                        );
+                      })()}
                     </div>
                     <SignalStrengthDisplay
                       rssiDbm={row.network_rssi_dbm}

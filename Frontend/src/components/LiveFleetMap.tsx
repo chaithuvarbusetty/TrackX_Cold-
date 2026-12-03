@@ -107,6 +107,15 @@ function buildTopDownVehicleSvg(
 /**
  * Renders distinct vehicle silhouettes and cargo item identification pills on the map.
  */
+function escapeHtml(raw: string | null | undefined): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function createVehicleMarkerIcon(
   deviceId: string,
   vehicleName: string,
@@ -156,7 +165,7 @@ function createVehicleMarkerIcon(
         </div>
         <span style="margin-top:2px;display:inline-flex;align-items:center;gap:4px;padding:1.5px 6px;border-radius:4px;background:rgba(255,255,255,0.96);border:1px solid ${statusColor};color:#0f172a;font-family:IBM Plex Mono,monospace;font-size:9px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(15,23,42,0.18);">
           <span style="width:6px;height:6px;border-radius:9999px;background:${profile.accentHex};display:inline-block;"></span>
-          ${realTag}${deviceId} · ${profile.cargoShortLabel}${tempLabel}
+          ${realTag}${escapeHtml(deviceId)} · ${escapeHtml(profile.cargoShortLabel)}${tempLabel}
         </span>
       </div>
     `,
@@ -365,13 +374,13 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
       const popupHtml = `
         <div style="font-family:DM Sans,sans-serif;min-width:215px;font-size:12px;">
           <div style="font-weight:700;color:#0f172a;display:flex;align-items:center;justify-content:space-between;">
-            <span>${row.device_id} · ${row.vehicle_name}</span>
+            <span>${escapeHtml(row.device_id)} · ${escapeHtml(row.vehicle_name)}</span>
             ${isReal && row.connectivity === 'ONLINE' ? '<span style="background:#0284c7;color:#fff;padding:2px 5px;border-radius:3px;font-size:9px;font-weight:700;">LIVE HARDWARE</span>' : ''}
           </div>
           <div style="margin-top:3px;font-size:11px;font-weight:600;color:${profile.accentHex};">
-            ${profile.vehicleClassLabel} · ${row.cargo_type}
+            ${escapeHtml(profile.vehicleClassLabel)} · ${escapeHtml(row.cargo_type)}
           </div>
-          <div style="margin-top:4px;color:#475569;font-size:11px;">${locationText}</div>
+          <div style="margin-top:4px;color:#475569;font-size:11px;">${escapeHtml(locationText)}</div>
           ${isReal ? '<div style="margin-top:3px;color:#0284c7;font-size:10px;font-family:IBM Plex Mono,monospace;">IMEI: 860738070471994 · GPS Acc: ±20.4m</div>' : ''}
           <div style="margin-top:6px;display:flex;justify-content:space-between;font-family:IBM Plex Mono,monospace;">
             <span>Temp: ${row.current_temp_c !== null && row.current_temp_c !== undefined ? `<strong style="color:${row.status === 'EXCURSION' ? '#e11d48' : '#1d4ed8'}">${row.current_temp_c.toFixed(2)}°C</strong>` : '<strong style="color:#d97706">--.-°C (Probe Standby)</strong>'}</span>
@@ -383,12 +392,14 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
         </div>
       `;
 
+      const latNum = Number(row.lat);
+      const lngNum = Number(row.lng);
       if (existing) {
-        existing.setLatLng([row.lat, row.lng]);
+        existing.setLatLng([latNum, lngNum]);
         existing.setIcon(icon);
         existing.setPopupContent(popupHtml);
       } else {
-        const marker = L.marker([row.lat, row.lng], { icon })
+        const marker = L.marker([latNum, lngNum], { icon })
           .addTo(map)
           .bindPopup(popupHtml);
         marker.on('click', () => {
@@ -468,20 +479,35 @@ export const LiveFleetMap: React.FC<LiveFleetMapProps> = ({
     }
 
     if (mode !== 'trip' && liveHistory.length > 1) {
-      const coords = liveHistory
+      // Show only the last 25 GPS points as a moving tail — avoids drawing the entire day's history
+      const TAIL_LENGTH = 25;
+      const tail = liveHistory.slice(-TAIL_LENGTH);
+      const coords = tail
         .filter((p) => p.lat != null && p.lng != null && !isNaN(Number(p.lat)) && !isNaN(Number(p.lng)))
         .map((p) => [p.lat, p.lng] as [number, number]);
       if (coords.length > 1) {
+        // White casing for contrast
+        L.polyline(coords, {
+          color: '#ffffff',
+          weight: 7,
+          opacity: 0.9,
+          lineCap: 'round',
+          lineJoin: 'round',
+        }).addTo(group);
+        // Blue trail on top
         L.polyline(coords, {
           color: '#2563eb',
           weight: 4,
-          opacity: 0.85,
+          opacity: 0.92,
+          lineCap: 'round',
+          lineJoin: 'round',
         }).addTo(group);
       }
     }
 
-    // Daily Cumulative Multi-Trip Route with Gap Connectors (for Live Tracking)
-    if (mode !== 'trip' && dailyLegs && dailyLegs.length > 0) {
+    // Daily Cumulative Multi-Trip Route — only show in overview mode, not in live tracking
+    // In live mode we only show the tail above to avoid previous trips cluttering the map
+    if (mode === 'overview' && dailyLegs && dailyLegs.length > 0) {
       const LEG_COLORS = ['#1d4ed8', '#059669', '#7c3aed', '#d97706', '#0891b2'];
       for (let i = 0; i < dailyLegs.length; i++) {
         const leg = dailyLegs[i];

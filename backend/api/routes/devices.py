@@ -7,16 +7,53 @@ Provides indexed overview KPIs, device registration, and fleet hardware lists.
 ==============================================================================
 """
 
+import re
 import time
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, HTTPException, status, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel, Field, field_validator
 
 from ...database.coldchain_db import coldchain_db
 from ...services.coldchain_engine import coldchain_engine
 from ..websocket import manager
 
 devices_router = APIRouter(tags=["Devices & Fleet"])
+
+
+def _clean_text(v: str) -> str:
+    return re.sub(r"[\x00-\x1f\x7f<>]", "", v).strip()
+
+
+class DeviceCreatePayload(BaseModel):
+    device_id: str = Field(..., min_length=2, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
+    imei: str = Field(..., min_length=8, max_length=24, pattern=r"^[A-Za-z0-9_-]+$")
+    vehicle_name: str = Field(..., min_length=1, max_length=80)
+    cargo_type: str = Field(..., min_length=1, max_length=80)
+    target_min_c: float = Field(2.0, ge=-80.0, le=50.0)
+    target_max_c: float = Field(8.0, ge=-80.0, le=60.0)
+    sampling_interval_sec: int = Field(20, ge=5, le=3600)
+
+    @field_validator("vehicle_name", "cargo_type")
+    @classmethod
+    def sanitize_text(cls, v: str) -> str:
+        cleaned = _clean_text(v)
+        if not cleaned:
+            raise ValueError("Field cannot be blank")
+        return cleaned
+
+
+class DeviceUpdatePayload(BaseModel):
+    vehicle_name: Optional[str] = Field(None, min_length=1, max_length=80)
+    cargo_type: Optional[str] = Field(None, min_length=1, max_length=80)
+    target_min_c: Optional[float] = Field(None, ge=-80.0, le=50.0)
+    target_max_c: Optional[float] = Field(None, ge=-80.0, le=60.0)
+    sampling_interval_sec: Optional[int] = Field(None, ge=5, le=3600)
+    imei: Optional[str] = Field(None, min_length=8, max_length=24, pattern=r"^[A-Za-z0-9_-]+$")
+
+    @field_validator("vehicle_name", "cargo_type")
+    @classmethod
+    def sanitize_opt_text(cls, v: Optional[str]) -> Optional[str]:
+        return _clean_text(v) if v is not None else None
 
 
 @devices_router.get("/api/v1/fleet/overview")
@@ -33,22 +70,14 @@ async def list_devices():
 
 
 @devices_router.post("/api/v1/devices", status_code=status.HTTP_201_CREATED)
-async def register_new_device(request: Request):
+async def register_new_device(body: DeviceCreatePayload):
     """Registers a new vehicle hardware tracker and updates materialized hot state."""
-    try:
-        payload = await request.json()
-    except Exception:
-        payload = {}
-
-    device_id = payload.get("device_id")
-    vehicle_name = payload.get("vehicle_name")
-    cargo_type = payload.get("cargo_type")
-
-    if not device_id or not vehicle_name or not cargo_type:
+    if body.target_min_c >= body.target_max_c:
         raise HTTPException(
             status_code=400,
-            detail="device_id, vehicle_name, and cargo_type are required"
+            detail="Target minimum temperature must be strictly less than target maximum temperature"
         )
+    payload = body.model_dump()
 
     try:
         created = coldchain_db.register_device(payload)
@@ -76,24 +105,16 @@ async def get_device_by_id(device_id: str):
 
 
 @devices_router.put("/api/v1/devices/{device_id}")
-async def update_device_by_id(device_id: str, request: Request):
+async def update_device_by_id(device_id: str, body: DeviceUpdatePayload):
     """Updates vehicle metadata (name, cargo, min/max thresholds, IMEI) and broadcasts state."""
-    try:
-        payload = await request.json()
-    except Exception:
-        payload = {}
-
+    payload = body.model_dump(exclude_none=True)
     target_min = payload.get("target_min_c")
     target_max = payload.get("target_max_c")
-    if target_min is not None and target_max is not None:
-        try:
-            if float(target_min) >= float(target_max):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Target minimum temperature must be strictly less than target maximum temperature"
-                )
-        except ValueError:
-            pass
+    if target_min is not None and target_max is not None and target_min >= target_max:
+        raise HTTPException(
+            status_code=400,
+            detail="Target minimum temperature must be strictly less than target maximum temperature"
+        )
 
     updated = coldchain_db.update_device(device_id, payload)
     if not updated:

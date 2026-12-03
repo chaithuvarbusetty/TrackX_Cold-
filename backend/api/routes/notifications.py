@@ -10,7 +10,7 @@ Enables 1-click native Web Push registration and zero-cost lock-screen alerts.
 import json
 from fastapi import APIRouter, HTTPException, Body
 from typing import Dict, Any, Optional
-from backend.services.push_service import push_service
+from ...services.push_service import push_service
 
 notifications_router = APIRouter(tags=["Notifications"])
 

@@ -63,7 +63,7 @@ export function useLiveTwinBridge({ liveDevice, onTriggerBackendAction }: UseLiv
   // Camera & Navigation
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('godown');
   const [cameraTriggerId, setCameraTriggerId] = useState<number>(0);
-  const [showCallouts, setShowCallouts] = useState<boolean>(true);
+  const [showCallouts, setShowCallouts] = useState<boolean>(false);
 
   // Packets & Alerts
   const [packetPulseId, setPacketPulseId] = useState<number>(1);

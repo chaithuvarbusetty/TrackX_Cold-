@@ -28,5 +28,5 @@ DEFAULT_NODE_ID = "NODE-001"
 
 # Google Maps Platform Configuration
 import os
-GOOGLE_MAPS_API_KEY = os.getenv("GOOGLE_MAPS_API_KEY", "AIzaSyBcyIuM7dsjxwOd1HjLHbUZmCTvsDdji_k")
+GOOGLE_MAPS_API_KEY = os.getenv("GOOGLE_MAPS_API_KEY", "")
 

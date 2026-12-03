@@ -193,7 +193,10 @@ class ColdChainDatabase:
                 raise RuntimeError("psycopg2 is required for PostgreSQL. Run: pip install psycopg2-binary")
             try:
                 self.pg_pool = SimpleConnectionPool(1, 20, self.database_url, connect_timeout=3)
-                print(f"[*] ColdChain Database Engine: PostgreSQL ({self.database_url.split('@')[-1]})", flush=True)
+                from urllib.parse import urlparse
+                parsed_pg = urlparse(self.database_url)
+                pg_host = f"{parsed_pg.hostname or 'localhost'}:{parsed_pg.port or 5432}{parsed_pg.path or ''}"
+                print(f"[*] ColdChain Database Engine: PostgreSQL ({pg_host})", flush=True)
             except Exception as pg_err:
                 print(f"[!] PostgreSQL connection unavailable ({pg_err}). Falling back automatically to high-performance SQLite WAL.", flush=True)
                 self.is_postgres = False
@@ -273,22 +276,22 @@ class ColdChainDatabase:
                 node_id TEXT NOT NULL,
                 recorded_at_ms INTEGER NOT NULL,
                 cargo_temp_c REAL,
-                ambient_temp_c REAL NOT NULL,
-                humidity_pct REAL NOT NULL,
-                lat REAL NOT NULL,
-                lng REAL NOT NULL,
-                altitude_m REAL NOT NULL,
+                ambient_temp_c REAL,
+                humidity_pct REAL,
+                lat REAL,
+                lng REAL,
+                altitude_m REAL,
                 speed_kmh REAL NOT NULL,
                 heading_deg INTEGER NOT NULL,
                 satellites INTEGER NOT NULL,
-                location_accuracy_m REAL NOT NULL,
+                location_accuracy_m REAL,
                 network_rssi_dbm INTEGER NOT NULL,
                 lte_csq INTEGER NOT NULL,
                 node_rssi_dbm INTEGER DEFAULT -65,
                 node_connected INTEGER NOT NULL,
                 door_status TEXT NOT NULL,
                 tamper INTEGER NOT NULL,
-                battery_pct REAL NOT NULL,
+                battery_pct REAL,
                 compressor_active INTEGER NOT NULL,
                 distance_km REAL NOT NULL,
                 address TEXT NOT NULL,
@@ -314,22 +317,22 @@ class ColdChainDatabase:
                 seq INTEGER NOT NULL,
                 recorded_at_ms INTEGER NOT NULL,
                 cargo_temp_c REAL,
-                ambient_temp_c REAL NOT NULL,
-                humidity_pct REAL NOT NULL,
-                lat REAL NOT NULL,
-                lng REAL NOT NULL,
-                altitude_m REAL NOT NULL,
+                ambient_temp_c REAL,
+                humidity_pct REAL,
+                lat REAL,
+                lng REAL,
+                altitude_m REAL,
                 speed_kmh REAL NOT NULL,
                 heading_deg INTEGER NOT NULL,
                 satellites INTEGER NOT NULL,
-                location_accuracy_m REAL NOT NULL,
+                location_accuracy_m REAL,
                 network_rssi_dbm INTEGER NOT NULL,
                 lte_csq INTEGER NOT NULL,
                 node_rssi_dbm INTEGER DEFAULT -65,
                 node_connected INTEGER NOT NULL,
                 door_status TEXT NOT NULL,
                 tamper INTEGER NOT NULL,
-                battery_pct REAL NOT NULL,
+                battery_pct REAL,
                 compressor_active INTEGER NOT NULL,
                 distance_km REAL NOT NULL,
                 address TEXT NOT NULL,
@@ -919,7 +922,12 @@ class ColdChainDatabase:
         query_latency_ms = round((t_end - t_start) * 1000, 3)
         self.track_latency(query_latency_ms)
 
-        trips = self.get_trips()[:8]
+        # Cache trips_overview for 10 seconds to avoid running trip aggregations on every 1Hz tick
+        now_ov = time.time()
+        if not hasattr(self, "_trips_ov_cache") or (now_ov - getattr(self, "_trips_ov_cache_ts", 0.0)) > 10.0:
+            self._trips_ov_cache = self.get_trips()[:8]
+            self._trips_ov_cache_ts = now_ov
+        trips = self._trips_ov_cache
 
         total_vehicles = len(fleet_rows)
         in_transit = sum(1 for r in fleet_rows if r["operational_state"] == "IN_TRANSIT")
@@ -1155,8 +1163,9 @@ class ColdChainDatabase:
                     spd = float(dev_state.get("speed_kmh", 0.0) or 0.0)
                     is_stationary = spd < 2.0
 
-                # 30-minute threshold check (1800 seconds)
-                if inactivity_sec >= (timeout_minutes * 60.0) or (is_stationary and inactivity_sec >= 1800.0):
+                # 30-minute threshold for simulated units; 120-minute threshold for real GW-001 hardware
+                effective_timeout_sec = 7200.0 if dev_id == "GW-001" else (timeout_minutes * 60.0)
+                if inactivity_sec >= effective_timeout_sec or (dev_id != "GW-001" and is_stationary and inactivity_sec >= 1800.0):
                     try:
                         st_str = str(trip["start_time"]).replace("Z", "+00:00")
                         start_ts = datetime.fromisoformat(st_str).timestamp()
@@ -1188,19 +1197,52 @@ class ColdChainDatabase:
 
         return closed_count
 
-    def get_trips(self, device_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    def get_trips(
+        self,
+        device_id: Optional[str] = None,
+        date_str: Optional[str] = None,
+        days: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
         self.check_and_auto_close_inactive_trips()
         with self.get_connection() as conn:
+            clauses = []
+            params: List[Any] = []
             if device_id and device_id != "ALL":
-                cursor = conn.execute("SELECT * FROM trips WHERE device_id = ? ORDER BY start_time DESC", (device_id,))
-            else:
-                cursor = conn.execute("SELECT * FROM trips ORDER BY start_time DESC")
+                clauses.append("device_id = ?")
+                params.append(device_id)
+            if isinstance(date_str, str) and date_str.strip():
+                clauses.append("start_time LIKE ?")
+                params.append(f"{date_str.strip()}%")
+            elif isinstance(days, int) and days > 0:
+                cutoff_iso = datetime.fromtimestamp(
+                    time.time() - days * 86400, tz=timezone.utc
+                ).strftime("%Y-%m-%dT%H:%M:%SZ")
+                clauses.append("start_time >= ?")
+                params.append(cutoff_iso)
+
+            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            cursor = conn.execute(
+                f"SELECT * FROM trips {where_sql} ORDER BY start_time DESC",
+                tuple(params),
+            )
             trips = [dict(r) for r in cursor.fetchall()]
+            if not trips:
+                return trips
+
+            # Bulk fetch waypoints for all returned trips in 1 query (eliminates N+1)
+            trip_ids = [t["trip_id"] for t in trips]
+            placeholders = ",".join("?" for _ in trip_ids)
+            cur_all_wps = conn.execute(
+                f"SELECT trip_id, lat, lng, cargo_temp_c, timestamp FROM trip_waypoints WHERE trip_id IN ({placeholders}) ORDER BY trip_id, seq ASC",
+                tuple(trip_ids),
+            )
+            wps_by_trip: Dict[str, List[Dict[str, Any]]] = {}
+            for w in cur_all_wps.fetchall():
+                wps_by_trip.setdefault(w["trip_id"], []).append(dict(w))
 
             for t in trips:
-                t_id = t["trip_id"]
-                cur_t = conn.execute("SELECT cargo_temp_c FROM trip_waypoints WHERE trip_id = ? AND cargo_temp_c IS NOT NULL", (t_id,))
-                w_temps = [float(r["cargo_temp_c"]) for r in cur_t.fetchall() if r["cargo_temp_c"] is not None]
+                wps = wps_by_trip.get(t["trip_id"], [])
+                w_temps = [float(w["cargo_temp_c"]) for w in wps if w.get("cargo_temp_c") is not None]
                 if w_temps:
                     t["min_temp_c"] = round(min(w_temps), 1)
                     t["max_temp_c"] = round(max(w_temps), 1)
@@ -1210,8 +1252,6 @@ class ColdChainDatabase:
                     t["max_temp_c"] = None
                     t["mkt_temp_c"] = None
 
-                cur_wps = conn.execute("SELECT lat, lng, timestamp FROM trip_waypoints WHERE trip_id = ? ORDER BY seq ASC", (t_id,))
-                wps = cur_wps.fetchall()
                 if len(wps) > 1:
                     try:
                         sum_m = sum(_haversine_meters(float(wps[k-1]["lat"]), float(wps[k-1]["lng"]), float(wps[k]["lat"]), float(wps[k]["lng"])) for k in range(1, len(wps)))
@@ -1245,19 +1285,22 @@ class ColdChainDatabase:
             """, (trip_id,))
             halts = [dict(h) for h in cur_halts.fetchall()]
 
-        # 1. GPS kinematic speed calculation for waypoints if reported speed was 0
+        # 1. GPS kinematic speed calculation for waypoints & outlier guard
         for i in range(len(waypoints)):
             wp = waypoints[i]
-            if i > 0 and (wp.get("speed_kmh") is None or float(wp.get("speed_kmh", 0.0)) <= 0.5):
+            if i > 0:
                 prev = waypoints[i - 1]
                 try:
                     d_m = _haversine_meters(float(prev["lat"]), float(prev["lng"]), float(wp["lat"]), float(wp["lng"]))
                     t_curr = datetime.fromisoformat(str(wp["timestamp"]).replace("Z", "+00:00")).timestamp()
                     t_prev = datetime.fromisoformat(str(prev["timestamp"]).replace("Z", "+00:00")).timestamp()
                     dt = max(1.0, t_curr - t_prev)
-                    if d_m >= 3.0 and dt < 3600.0:
-                        calc_spd = round(min(140.0, (d_m * 3.6) / dt), 1)
-                        wp["speed_kmh"] = calc_spd
+                    implied_spd = (d_m * 3.6) / dt
+                    if d_m > 300.0 and implied_spd > 140.0:
+                        wp["speed_kmh"] = 0.0
+                    elif wp.get("speed_kmh") is None or float(wp.get("speed_kmh", 0.0)) <= 0.5:
+                        if d_m >= 3.0 and dt < 3600.0:
+                            wp["speed_kmh"] = round(min(130.0, implied_spd), 1)
                 except Exception:
                     pass
 
@@ -1283,7 +1326,17 @@ class ColdChainDatabase:
 
         if len(waypoints) > 1:
             try:
-                sum_m = sum(_haversine_meters(float(waypoints[k-1]["lat"]), float(waypoints[k-1]["lng"]), float(waypoints[k]["lat"]), float(waypoints[k]["lng"])) for k in range(1, len(waypoints)))
+                sum_m = 0.0
+                for k in range(1, len(waypoints)):
+                    seg_m = _haversine_meters(float(waypoints[k-1]["lat"]), float(waypoints[k-1]["lng"]), float(waypoints[k]["lat"]), float(waypoints[k]["lng"]))
+                    try:
+                        tk0 = datetime.fromisoformat(str(waypoints[k-1]["timestamp"]).replace("Z", "+00:00")).timestamp()
+                        tk1 = datetime.fromisoformat(str(waypoints[k]["timestamp"]).replace("Z", "+00:00")).timestamp()
+                        seg_spd = (seg_m * 3.6) / max(1.0, tk1 - tk0)
+                    except Exception:
+                        seg_spd = 0.0
+                    if not (seg_m > 300.0 and seg_spd > 140.0):
+                        sum_m += seg_m
                 trip["total_distance_km"] = round(sum_m / 1000.0, 1)
 
                 t0 = datetime.fromisoformat(str(waypoints[0]["timestamp"]).replace("Z", "+00:00")).timestamp()
@@ -1358,14 +1411,21 @@ class ColdChainDatabase:
             last_wp = cur_last.fetchone()
             
             calc_spd = speed_kmh
-            if (calc_spd is None or calc_spd <= 0.5) and last_wp and last_wp.get("lat") and last_wp.get("lng"):
+            if last_wp and last_wp.get("lat") is not None and last_wp.get("lng") is not None:
                 try:
                     d_m = _haversine_meters(float(last_wp["lat"]), float(last_wp["lng"]), lat, lng)
                     t1 = datetime.fromisoformat(str(last_wp["timestamp"]).replace("Z", "+00:00")).timestamp()
                     t2 = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00")).timestamp()
                     dt = max(1.0, t2 - t1)
-                    if d_m >= 3.0 and dt < 3600.0:
-                        calc_spd = round(min(140.0, (d_m * 3.6) / dt), 1)
+                    implied_spd = (d_m * 3.6) / dt
+                    # Reject teleport / cell-tower fallback spikes
+                    if d_m > 300.0 and implied_spd > 140.0:
+                        return
+                    # Skip duplicate stationary points (< 3m movement and < 2 km/h)
+                    if d_m < 3.0 and (calc_spd is None or calc_spd < 2.0):
+                        return
+                    if (calc_spd is None or calc_spd <= 0.5) and d_m >= 3.0 and dt < 3600.0:
+                        calc_spd = round(min(130.0, implied_spd), 1)
                 except Exception:
                     pass
 
@@ -1382,9 +1442,9 @@ class ColdChainDatabase:
         dev_id = str(data["device_id"]).strip()
         trip_id = data.get("trip_id")
         if not trip_id:
-            num = 100 + (hash(f"{dev_id}-{time.time()}") % 899)
             year = datetime.now(timezone.utc).year
-            trip_id = f"TRP-{year}-{num:03d}"
+            ms_suffix = int(time.time() * 1000) % 100000
+            trip_id = f"TRP-{year}-{ms_suffix:05d}"
 
         origin = str(data.get("origin") or "Hyderabad Central Dispatch").strip()
         destination = str(data.get("destination") or "Regional Cold Storage").strip()
@@ -1669,7 +1729,7 @@ class ColdChainDatabase:
             "total_alerts": alert_cnt,
             "avg_dashboard_query_ms": avg_lat,
             "indexes": indexes,
-            "benchmarks": self.last_benchmarks or self.run_live_benchmark(),
+            "benchmarks": self.last_benchmarks or [],
             "last_benchmarked_at": self.last_benchmarked_at
         }
 
@@ -1712,11 +1772,11 @@ class ColdChainDatabase:
             """).fetchall()
             o2_ms = max(0.01, round((time.perf_counter() - o2_start) * 1000, 3))
 
-            # 3. Covering Index Window
+            # 3. Covering Index Window (Unindexed full-table filter vs Composite Index)
             u3_start = time.perf_counter()
             conn.execute("""
                 SELECT recorded_at_ms, cargo_temp_c, speed_kmh, lat, lng
-                FROM telemetry_logs WHERE device_id = 'GW-001' ORDER BY recorded_at_ms DESC LIMIT 60
+                FROM telemetry_logs WHERE cargo_temp_c IS NOT NULL ORDER BY recorded_at_ms DESC LIMIT 60
             """).fetchall()
             u3_ms = max(0.05, round((time.perf_counter() - u3_start) * 1000, 3))
 

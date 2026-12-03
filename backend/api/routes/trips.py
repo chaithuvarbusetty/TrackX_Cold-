@@ -14,9 +14,13 @@ trips_router = APIRouter(tags=["Trips"])
 
 
 @trips_router.get("/api/v1/trips")
-async def list_trips(device_id: Optional[str] = Query(None)):
-    """Retrieves all logged journeys or filtered by specific fleet vehicle."""
-    trips = coldchain_db.get_trips(device_id=device_id)
+async def list_trips(
+    device_id: Optional[str] = Query(None),
+    date: Optional[str] = Query(None),
+    days: Optional[int] = Query(None),
+):
+    """Retrieves logged journeys filtered by vehicle, exact date (YYYY-MM-DD), or trailing days."""
+    trips = coldchain_db.get_trips(device_id=device_id, date_str=date, days=days)
     return {"trips": trips}
 
 

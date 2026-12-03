@@ -13,6 +13,7 @@ import os
 import csv
 import re
 import time
+import logging
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, HTTPException, Query, Response, status
@@ -29,10 +30,13 @@ from ...services.coldchain_engine import (
 from ...services.push_service import push_service
 from ..websocket import manager
 
+logger = logging.getLogger("coldchain.telemetry")
 telemetry_router = APIRouter(tags=["Telemetry"])
 
 # Global rolling buffer of live hardware packets
 RECENT_HARDWARE_PACKETS: List[Dict[str, Any]] = []
+# Per-device ingestion rate limiter (min 100ms between packets per device)
+_LAST_INGEST_MS: Dict[str, int] = {}
 
 
 @telemetry_router.get("/api/v1/health")
@@ -49,7 +53,6 @@ async def health_check():
 @telemetry_router.get("/api/v1/telemetry/{device_id}/latest")
 async def get_latest_telemetry(device_id: str):
     """Retrieves the latest telemetry point, AI thermal forecast, and recent history window."""
-    manager.active_selected_device = device_id
     packet = coldchain_db.get_latest_packet(device_id)
     if not packet:
         raise HTTPException(status_code=404, detail="Device telemetry not found")
@@ -191,7 +194,7 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
     Ingests live telemetry from physical IoT hardware (Quectel EC200U, ESP32, STM32).
     Evaluates safety rules, computes AI forecast, persists into PostgreSQL, and broadcasts.
     """
-    print(f"[*] Hardware Ingestion Received: {payload}", flush=True)
+    logger.debug("Hardware Ingestion Received: %s", payload)
     now_ms = int(time.time() * 1000)
     
     payload_imei = str(payload.get("gateway_imei") or payload.get("imei") or payload.get("IMEI") or payload.get("serial") or payload.get("dev_imei") or "").strip()
@@ -225,6 +228,11 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
         )
 
     dev_id = dev["device_id"]
+    prev_ingest = _LAST_INGEST_MS.get(dev_id, 0)
+    if now_ms - prev_ingest < 100:
+        raise HTTPException(status_code=429, detail=f"Rate limit exceeded for device {dev_id}")
+    _LAST_INGEST_MS[dev_id] = now_ms
+
     last_pkt = coldchain_db.get_latest_packet(dev_id)
     last_lat = float(last_pkt["lat"]) if (last_pkt and last_pkt.get("lat") is not None) else None
     last_lng = float(last_pkt["lng"]) if (last_pkt and last_pkt.get("lng") is not None) else None
@@ -254,15 +262,20 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
     gps_lat = None
     if raw_lat is not None and str(raw_lat).strip() not in ["", "None", "null", "NONE", "NULL"]:
         _parsed_lat = _safe_float(raw_lat, default=None)
-        if _parsed_lat is not None and abs(_parsed_lat) > 0.0001:
+        if _parsed_lat is not None:
             gps_lat = _parsed_lat
 
     raw_lng = payload.get("longitude") if payload.get("longitude") is not None else payload.get("lng", payload.get("lon", payload.get("gps_lng")))
     gps_lng = None
     if raw_lng is not None and str(raw_lng).strip() not in ["", "None", "null", "NONE", "NULL"]:
         _parsed_lng = _safe_float(raw_lng, default=None)
-        if _parsed_lng is not None and abs(_parsed_lng) > 0.0001:
+        if _parsed_lng is not None:
             gps_lng = _parsed_lng
+
+    # Reject Null Island (0, 0) uninitialized GNSS fix, but allow valid 0° equator/prime meridian coordinates
+    if gps_lat is not None and gps_lng is not None and abs(gps_lat) < 0.0001 and abs(gps_lng) < 0.0001:
+        gps_lat = None
+        gps_lng = None
 
     has_gps_fix = (gps_lat is not None and gps_lng is not None)
 
@@ -270,37 +283,38 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
     lat = gps_lat if has_gps_fix else last_lat
     lng = gps_lng if has_gps_fix else last_lng
 
-    # Accurate address lookup without fake fallbacks
+    # Address: use payload value if provided, otherwise derive from GPS fix status
     if lat is None or lng is None:
         address = str(payload.get("address") or "Awaiting GPS Fix")
         sub_area = str(payload.get("sub_area") or "Standby")
-    elif 17.42 <= lat <= 17.46 and 78.33 <= lng <= 78.38:
-        address = "Financial District / Gachibowli"
-        sub_area = "Hyderabad, Telangana"
-    elif 17.48 <= lat <= 17.58 and 78.40 <= lng <= 78.50:
-        address = "Balanagar / Medchal Cold Depot"
-        sub_area = "Hyderabad, Telangana"
     else:
-        address = str(payload.get("address") or ("Awaiting GPS Fix" if not has_gps_fix else "Transit Corridor"))
+        address = str(payload.get("address") or ("Awaiting GPS Fix" if not has_gps_fix else "In Transit"))
         sub_area = str(payload.get("sub_area") or "Telangana")
 
     # Calculate real-time kinematic displacement, speed, and heading from GPS coordinates
     calc_speed = 0.0
     calc_heading = None
+    is_gps_outlier = False
     if has_gps_fix and last_pkt and last_pkt.get("lat") and last_pkt.get("lng"):
         last_lat_f = float(last_pkt["lat"])
         last_lng_f = float(last_pkt["lng"])
         last_ms = int(last_pkt.get("recorded_at_ms", now_ms - 20000))
         d_m = haversine_meters(last_lat_f, last_lng_f, lat, lng)
         delta_sec = max(1.0, (now_ms - last_ms) / 1000.0)
+        raw_calc_spd = (d_m * 3.6) / delta_sec
 
-        # GPS movement filter: filter out minor stationary GPS jitter (< 3 meters)
-        if 3.0 <= d_m <= 15000.0:
+        # Reject cell-tower / LBS teleport spikes (>300m jump at >140 km/h)
+        if d_m > 300.0 and raw_calc_spd > 140.0:
+            is_gps_outlier = True
+            lat = last_lat_f
+            lng = last_lng_f
+            gps_lat = None
+            gps_lng = None
+            has_gps_fix = False
+        elif 3.0 <= d_m <= 15000.0:
+            # GPS movement filter: filter out minor stationary GPS jitter (< 3 meters)
             dist = round(dist + d_m / 1000.0, 3)
-            # Speed (km/h) = (d_m in meters / delta_sec) * 3.6
-            raw_calc_spd = (d_m * 3.6) / delta_sec
-            if raw_calc_spd <= 160.0:
-                calc_speed = round(raw_calc_spd, 1)
+            calc_speed = round(raw_calc_spd, 1)
             # Compute actual movement heading vector in degrees
             calc_heading = compute_bearing_degrees(last_lat_f, last_lng_f, lat, lng)
 
@@ -364,7 +378,7 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
         "door_status": door,
         "tamper": tamper,
         "battery_pct": battery,
-        "compressor_active": True,
+        "compressor_active": bool(payload.get("compressor_active", True)),
         "distance_km": dist,
         "address": address,
         "sub_area": sub_area,
@@ -451,10 +465,10 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
                 )
                 if al:
                     new_alerts.append(al)
-        elif node_connected is False or raw_node_conn is False:
+        if not node_connected:
             al = coldchain_engine._maybe_create_alert(
                 dev_id, "Sensor Probe Disconnected",
-                f"Probe Disconnected on {dev.get('vehicle_name', dev_id)}: BLE sensor capsule NODE-001 offline.",
+                f"Probe Disconnected on {dev.get('vehicle_name', dev_id)}: BLE sensor capsule {dev.get('node_id', 'NODE-001')} offline.",
                 "HIGH", "BLE sensor link lost. Temperature data temporarily unavailable.",
                 now_ms
             )
@@ -655,7 +669,7 @@ async def view_live_logs_page():
     <div class="container">
         <div class="pane">
             <div class="pane-header">
-                <span>HARDWARE TELEMETRY PACKETS (GW-001 Live Ingestion)</span>
+                <span>HARDWARE TELEMETRY PACKETS (Live Ingestion)</span>
                 <span id="pkt-count" style="color: #38bdf8;">0 packets</span>
             </div>
             <div class="log-stream" id="packets-stream">Loading live packets...</div>

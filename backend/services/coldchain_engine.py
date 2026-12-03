@@ -11,8 +11,11 @@ import math
 import time
 import json
 import asyncio
+import logging
 from typing import List, Dict, Any, Optional, Set, Callable
-from ..database.coldchain_db import coldchain_db, ColdChainDatabase
+from ..database.coldchain_db import coldchain_db, ColdChainDatabase, _haversine_meters as haversine_meters
+
+logger = logging.getLogger("coldchain.engine")
 
 # Realistic Hyderabad Pharmaceutical Cold-Chain Corridors
 HYDERABAD_CORRIDORS = [
@@ -42,17 +45,6 @@ HYDERABAD_CORRIDORS = [
         {"lat": 17.5285, "lng": 78.2640, "area": "Patancheru Vaccine Plant", "sub_area": "Sangareddy Industrial Belt", "speed_limit": 30},
     ]
 ]
-
-
-def haversine_meters(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
-    R = 6371000.0
-    p1 = math.radians(lat1)
-    p2 = math.radians(lat2)
-    dp = math.radians(lat2 - lat1)
-    dl = math.radians(lng2 - lng1)
-    a = math.sin(dp / 2)**2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2)**2
-    c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
-    return R * c
 
 
 def compute_bearing_degrees(lat1: float, lng1: float, lat2: float, lng2: float) -> int:
@@ -313,12 +305,14 @@ class TelemetryEngine:
                 if asyncio.iscoroutine(res):
                     await res
             except Exception as e:
-                pass
+                logger.exception("Error in telemetry simulation loop: %s", e)
 
     def step_tick(self, selected_dev_id: str = "GW-001") -> Dict[str, Any]:
         now_ms = int(time.time() * 1000)
-        self.db.check_and_auto_close_inactive_trips()
-        self.sync_devices()
+        tick_num = getattr(self, "_tick_count", 0) + 1
+        self._tick_count = tick_num
+        if tick_num % 10 == 1:
+            self.sync_devices()
         updated_rows = []
         selected_packet = None
         new_alerts = []
@@ -431,6 +425,15 @@ class TelemetryEngine:
                 )
                 if alert:
                     new_alerts.append(alert)
+            elif state.cargo_temp < target_min:
+                alert = self._maybe_create_alert(
+                    dev_id, "Freeze Excursion",
+                    f"Freeze alert on {dev['vehicle_name']}: {state.cargo_temp}°C dropped below {target_min}°C floor.",
+                    "CRITICAL", f"Sub-threshold overcooling detected at {forecast['rate_c_per_min']:.2f}°C/min.",
+                    now_ms
+                )
+                if alert:
+                    new_alerts.append(alert)
             elif state.cargo_temp > target_max - 0.6:
                 alert = self._maybe_create_alert(
                     dev_id, "Upper Limit Warning",
@@ -483,7 +486,7 @@ class TelemetryEngine:
         self.last_alert_time[key] = now_ms
         self.alert_seq += 1
         return self.db.insert_alert({
-            "alert_id": f"ALT-{str(now_ms)[-4:]}-{self.alert_seq}",
+            "alert_id": f"ALT-{dev_id}-{alert_type.replace(' ', '_').upper()}-{now_ms}",
             "device_id": dev_id,
             "alert_type": alert_type,
             "message": message,
@@ -520,7 +523,7 @@ class TelemetryEngine:
             base_t = state.cargo_temp if state.cargo_temp is not None else 4.4
             state.cargo_temp = round(max(base_t + 1.1, 7.2), 2)
             created_alert = self.db.insert_alert({
-                "alert_id": f"ALT-{str(now_ms)[-4:]}-DOOR",
+                "alert_id": f"ALT-{state.dev_id}-DOOR_BREACH-{now_ms}",
                 "device_id": state.dev_id,
                 "alert_type": "Door Breach",
                 "message": f"Seal broken on {state.device['vehicle_name']}; cargo temp rising ({state.cargo_temp:.1f}°C).",
@@ -536,7 +539,7 @@ class TelemetryEngine:
             base_t = state.cargo_temp if state.cargo_temp is not None else 4.4
             state.cargo_temp = round(max(base_t + 1.4, 8.3), 2)
             created_alert = self.db.insert_alert({
-                "alert_id": f"ALT-{str(now_ms)[-4:]}-COMP",
+                "alert_id": f"ALT-{state.dev_id}-COMPRESSOR_FAULT-{now_ms}",
                 "device_id": state.dev_id,
                 "alert_type": "Compressor Fault",
                 "message": f"Reefer compressor current drop on {state.device['vehicle_name']}; temp at {state.cargo_temp:.1f}°C.",
@@ -588,7 +591,7 @@ class TelemetryEngine:
                 "history_temps": [s["cargo_temp_c"] for s in state.recent_samples[-12:]]
             })
             created_alert = self.db.insert_alert({
-                "alert_id": f"ALT-{str(now_ms)[-4:]}-OFFL",
+                "alert_id": f"ALT-{state.dev_id}-OFFLINE-{now_ms}",
                 "device_id": state.dev_id,
                 "alert_type": "Node Offline",
                 "message": f"Heartbeat timeout (>300s) on {state.device['vehicle_name']}.",
@@ -629,7 +632,7 @@ class TelemetryEngine:
                             "alert": al
                         })
             except Exception as e:
-                pass
+                logger.exception("Error in telemetry simulation loop: %s", e)
             await asyncio.sleep(1.0)
 
 

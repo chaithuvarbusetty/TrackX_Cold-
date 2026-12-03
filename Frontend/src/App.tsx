@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, X } from 'lucide-react';
 import type {
   AlertItem,
   AlertStatus,
@@ -134,6 +135,12 @@ export default function App() {
   const [termsOpen, setTermsOpen] = useState(false);
   const [tripsResetKey, setTripsResetKey] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [alertToasts, setAlertToasts] = useState<AlertItem[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const dismissToast = useCallback((alertId: string) => {
+    setAlertToasts((prev) => prev.filter((t) => t.alert_id !== alertId));
+  }, []);
 
   const wsRef = useRef<WebSocket | null>(null);
   const selectedDeviceRef = useRef(selectedDeviceId);
@@ -167,7 +174,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    loadInitialData().catch(() => {});
+    loadInitialData()
+      .then(() => setLoadError(null))
+      .catch((err) => {
+        setLoadError(err instanceof Error ? err.message : 'Unable to reach telemetry server');
+      });
     if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     }
@@ -237,7 +248,6 @@ export default function App() {
                 fleet_table: tick.updates,
                 temperature_trend_24h: updatedTrend,
                 query_latency_ms: msg.query_latency_ms ?? prev.query_latency_ms,
-                total_db_rows: prev.total_db_rows + tick.updates.length,
               };
             });
 
@@ -258,6 +268,13 @@ export default function App() {
               if (prev.some((a) => a.alert_id === incoming.alert_id)) return prev;
               return [incoming, ...prev].slice(0, 100);
             });
+            setAlertToasts((prev) => {
+              if (prev.some((t) => t.alert_id === incoming.alert_id)) return prev;
+              return [incoming, ...prev].slice(0, 3);
+            });
+            setTimeout(() => {
+              setAlertToasts((prev) => prev.filter((t) => t.alert_id !== incoming.alert_id));
+            }, 6000);
             if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
               try {
                 new Notification(`ColdChain [${incoming.device_id}]: ${incoming.alert_type}`, {
@@ -583,8 +600,27 @@ export default function App() {
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 px-6 py-6">
           {!overview ? (
-            <div className="surface-panel rounded-xl p-12 text-center text-sm text-slate-600">
-              Loading fleet telemetry stream...
+            <div className="surface-panel rounded-xl p-12 text-center text-sm text-slate-600 space-y-3">
+              {loadError ? (
+                <>
+                  <div className="font-semibold text-rose-700">Failed to connect to TracX Telemetry Server</div>
+                  <div className="text-xs text-slate-500">{loadError}</div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoadError(null);
+                      loadInitialData().catch((err) =>
+                        setLoadError(err instanceof Error ? err.message : 'Unable to reach telemetry server')
+                      );
+                    }}
+                    className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
+                  >
+                    Retry Connection
+                  </button>
+                </>
+              ) : (
+                'Loading fleet telemetry stream...'
+              )}
             </div>
           ) : (
             <>
@@ -598,6 +634,7 @@ export default function App() {
                     onExportCsv={handleExportCsv}
                     geofences={geofences}
                     liveHistory={selectedHistory}
+                    nowMs={nowMs}
                   />
                 </ErrorBoundary>
               )}
@@ -610,6 +647,7 @@ export default function App() {
                   onNavigateModule={handleNavigateModule}
                   onExportCsv={handleExportCsv}
                   forecast={activeForecast}
+                  nowMs={nowMs}
                 />
               )}
 
@@ -701,6 +739,71 @@ export default function App() {
         open={termsOpen}
         onClose={() => setTermsOpen(false)}
       />
+
+      {alertToasts.length > 0 && (
+        <div
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-50 flex w-full max-w-sm flex-col gap-2.5 pointer-events-none px-4 sm:px-0"
+        >
+          {alertToasts.map((toast) => {
+            const isCritical = toast.severity === 'CRITICAL';
+            const isHigh = toast.severity === 'HIGH';
+            return (
+              <div
+                key={toast.alert_id}
+                onClick={() => {
+                  setSelectedDeviceId(toast.device_id);
+                  setDrawerOpen(true);
+                  dismissToast(toast.alert_id);
+                }}
+                className={`pointer-events-auto flex items-start gap-3 rounded-xl border bg-white/95 p-3.5 shadow-xl backdrop-blur-md cursor-pointer transition-all hover:scale-[1.01] ${
+                  isCritical
+                    ? 'border-rose-300 border-l-4 border-l-rose-600'
+                    : isHigh
+                      ? 'border-amber-300 border-l-4 border-l-amber-500'
+                      : 'border-blue-200 border-l-4 border-l-blue-600'
+                }`}
+              >
+                <div
+                  className={`mt-0.5 rounded-lg p-1.5 shrink-0 ${
+                    isCritical
+                      ? 'bg-rose-100 text-rose-700'
+                      : isHigh
+                        ? 'bg-amber-100 text-amber-700'
+                        : 'bg-blue-100 text-blue-700'
+                  }`}
+                >
+                  <AlertTriangle className="h-4 w-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-bold text-slate-900">
+                      {toast.device_id} · {toast.alert_type}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400 shrink-0">
+                      {toast.time_str}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-xs text-slate-600 line-clamp-2">
+                    {toast.message}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Dismiss alert notification"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    dismissToast(toast.alert_id);
+                  }}
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer shrink-0"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

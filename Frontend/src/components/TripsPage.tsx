@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Calendar,
   Clock,
   Download,
   MapPin,
@@ -28,7 +29,11 @@ import {
 function formatTripTime(isoStr?: string | null): string {
   if (!isoStr) return '--:--';
   try {
-    const d = new Date(isoStr);
+    const normalized =
+      isoStr.includes('T') && !isoStr.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(isoStr)
+        ? `${isoStr}Z`
+        : isoStr;
+    const d = new Date(normalized);
     if (isNaN(d.getTime())) {
       const match = isoStr.match(/(\d{2}):(\d{2})/);
       return match ? `${match[1]}:${match[2]}` : isoStr.substring(11, 16);
@@ -49,6 +54,14 @@ interface TripsPageProps {
   onExportCsv: (deviceId: string) => void;
 }
 
+function toLocalDateInput(offsetDays = 0): string {
+  const d = new Date(Date.now() + offsetDays * 86400000);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 export const TripsPage: React.FC<TripsPageProps> = ({
   trips,
   fleetRows,
@@ -63,6 +76,9 @@ export const TripsPage: React.FC<TripsPageProps> = ({
   const [deviceTrips, setDeviceTrips] = useState<TripSummary[]>([]);
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
   const [loadingDeviceTrips, setLoadingDeviceTrips] = useState(false);
+
+  const [dateFilterMode, setDateFilterMode] = useState<'today' | 'yesterday' | '7d' | 'all' | 'custom'>('today');
+  const [customDate, setCustomDate] = useState<string>(() => toLocalDateInput(0));
 
   const [tripDetails, setTripDetails] = useState<TripDetails | null>(null);
   const [loadingTrip, setLoadingTrip] = useState(false);
@@ -93,9 +109,25 @@ export const TripsPage: React.FC<TripsPageProps> = ({
       return;
     }
 
+    // Clear previous device's trip details immediately to avoid showing stale data
+    setTripDetails(null);
+    setSelectedTripId(null);
+    setDeviceTrips([]);
+
     let cancelled = false;
     setLoadingDeviceTrips(true);
-    fetch(`/api/v1/trips?device_id=${encodeURIComponent(clickedDeviceId)}`, {
+    const params = new URLSearchParams({ device_id: clickedDeviceId });
+    if (dateFilterMode === 'today') {
+      params.set('date', toLocalDateInput(0));
+    } else if (dateFilterMode === 'yesterday') {
+      params.set('date', toLocalDateInput(-1));
+    } else if (dateFilterMode === '7d') {
+      params.set('days', '7');
+    } else if (dateFilterMode === 'custom' && customDate) {
+      params.set('date', customDate);
+    }
+
+    fetch(`/api/v1/trips?${params.toString()}`, {
       headers: { 'ngrok-skip-browser-warning': 'true' },
     })
       .then((r) => r.json())
@@ -107,8 +139,8 @@ export const TripsPage: React.FC<TripsPageProps> = ({
           // Default to in-progress trip, or the latest trip
           const active = fetchedTrips.find((t) => t.status === 'IN_PROGRESS') || fetchedTrips[0];
           setSelectedTripId(active.trip_id);
-        } else {
-          // Fallback to overview trip prop if available
+        } else if (dateFilterMode === 'all') {
+          // Fallback to overview trip prop only when viewing all dates
           const fallback = trips.find((t) => t.device_id === clickedDeviceId);
           if (fallback) {
             setDeviceTrips([fallback]);
@@ -117,10 +149,13 @@ export const TripsPage: React.FC<TripsPageProps> = ({
             setSelectedTripId(null);
             setTripDetails(null);
           }
+        } else {
+          setSelectedTripId(null);
+          setTripDetails(null);
         }
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!cancelled && dateFilterMode === 'all') {
           const fallback = trips.find((t) => t.device_id === clickedDeviceId);
           if (fallback) {
             setDeviceTrips([fallback]);
@@ -135,7 +170,7 @@ export const TripsPage: React.FC<TripsPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [clickedDeviceId, trips]);
+  }, [clickedDeviceId, dateFilterMode, customDate, trips]);
 
   // 2. Fetch specific trip details (waypoints, halts, compliance) on selectedTripId change
   useEffect(() => {
@@ -474,6 +509,65 @@ export const TripsPage: React.FC<TripsPageProps> = ({
             </div>
           </div>
 
+          {/* Date Filter Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs shadow-2xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 mr-1">
+                <Calendar className="h-3.5 w-3.5 text-blue-600" />
+                Trip Date:
+              </span>
+              {(
+                [
+                  ['today', 'Today'],
+                  ['yesterday', 'Yesterday'],
+                  ['7d', 'Last 7 Days'],
+                  ['all', 'All Dates'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => {
+                    setPlaying(false);
+                    setDateFilterMode(mode);
+                    if (mode === 'today') setCustomDate(toLocalDateInput(0));
+                    if (mode === 'yesterday') setCustomDate(toLocalDateInput(-1));
+                  }}
+                  className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                    dateFilterMode === mode
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label htmlFor="trip-date-picker" className="text-[11px] font-medium text-slate-500">
+                Custom Date:
+              </label>
+              <input
+                id="trip-date-picker"
+                type="date"
+                value={customDate}
+                onChange={(e) => {
+                  if (e.target.value) {
+                    setPlaying(false);
+                    setCustomDate(e.target.value);
+                    setDateFilterMode('custom');
+                  }
+                }}
+                className={`h-8 rounded-md border px-2 font-mono text-xs cursor-pointer ${
+                  dateFilterMode === 'custom'
+                    ? 'border-blue-600 bg-blue-50 text-blue-900 font-semibold'
+                    : 'border-slate-300 bg-white text-slate-700'
+                }`}
+              />
+            </div>
+          </div>
+
           {/* Multi-Trip Manifest Selector & Trips Cards Strip */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-linear-to-r from-blue-50/70 to-slate-50 p-3.5 text-xs shadow-xs">
@@ -670,15 +764,25 @@ export const TripsPage: React.FC<TripsPageProps> = ({
           {/* Standby / No-Active-Trip Live Position Map */}
           {!loadingTrip && !tripDetails && (
             <div className="space-y-3">
-              <LiveFleetMap
-                mode="live"
-                fleetRows={fleetRows}
-                selectedDeviceId={selectedVehicle.device_id}
-                geofences={geofences}
-                heightClass="h-[400px]"
-              />
+              {selectedVehicle.lat != null && selectedVehicle.lng != null ? (
+                <LiveFleetMap
+                  mode="live"
+                  fleetRows={fleetRows}
+                  selectedDeviceId={selectedVehicle.device_id}
+                  geofences={geofences}
+                  heightClass="h-[400px]"
+                />
+              ) : (
+                <div className="flex h-[240px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 text-center p-6">
+                  <MapPin className="h-7 w-7 text-slate-400 mb-2" />
+                  <div className="text-sm font-semibold text-slate-700">Awaiting Initial GNSS Fix · Standby</div>
+                  <div className="mt-1 text-xs text-slate-500 max-w-md">
+                    No GPS coordinates or trip waypoints have been recorded for {selectedVehicle.device_id} in this date range.
+                  </div>
+                </div>
+              )}
               <p className="text-xs text-slate-500">
-                This unit is currently assigned to standby corridor monitoring without an active scheduled trip manifest. Live GPS coordinates and geofence perimeter are displayed above.
+                This unit is currently assigned to standby corridor monitoring without an active scheduled trip manifest.
               </p>
             </div>
           )}

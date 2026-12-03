@@ -7,12 +7,17 @@ Safety Excursion, Tamper, and Real-Time Alarm Audit Routes for ColdChain CMS.
 """
 
 import time
-from typing import Optional, Dict, Any
+from typing import Optional, Literal
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
 from ...database.coldchain_db import coldchain_db
 from ..websocket import manager
 
 alerts_router = APIRouter(tags=["Alerts"])
+
+
+class AlertStatusPayload(BaseModel):
+    status: Literal["Active", "Acknowledged", "Resolved"]
 
 
 @alerts_router.get("/api/v1/alerts")
@@ -27,11 +32,9 @@ async def list_alerts(
 
 
 @alerts_router.post("/api/v1/alerts/{alert_id}/status")
-async def update_alert_status(alert_id: str, payload: Dict[str, Any]):
+async def update_alert_status(alert_id: str, payload: AlertStatusPayload):
     """Updates the acknowledgement or resolution state of an active safety alarm."""
-    new_status = payload.get("status")
-    if new_status not in ["Active", "Acknowledged", "Resolved"]:
-        raise HTTPException(status_code=400, detail="Invalid status. Must be Active, Acknowledged, or Resolved.")
+    new_status = payload.status
 
     updated = coldchain_db.update_alert_status(alert_id, new_status)
     if not updated:

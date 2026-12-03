@@ -1848,7 +1848,7 @@ export function buildMiniTown(maxAnisotropy: number): TownWorld {
         const dzT = tz - v.root.position.z;
         const aheadT = dxT * myFwdX + dzT * myFwdZ;
         const latT = Math.abs(dxT * mySideX + dzT * mySideZ);
-        if (aheadT > 0.2 && aheadT < v.lengthM * 0.5 + 8.0 && latT < 3.4) {
+        if (aheadT > 0.2 && aheadT < v.lengthM * 0.5 + 6.0 && latT < 2.2) {
           yielding = true;
           break;
         }
