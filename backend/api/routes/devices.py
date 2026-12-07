@@ -10,9 +10,10 @@ Provides indexed overview KPIs, device registration, and fleet hardware lists.
 import re
 import time
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
 
+from ...core.auth import get_request_user, scope_owner
 from ...database.coldchain_db import coldchain_db
 from ...services.coldchain_engine import coldchain_engine
 from ..websocket import manager
@@ -57,39 +58,40 @@ class DeviceUpdatePayload(BaseModel):
 
 
 @devices_router.get("/api/v1/fleet/overview")
-async def get_fleet_overview():
+async def get_fleet_overview(request: Request):
     """Returns indexed fleet summary, active vehicles table, and 24h temperature trend."""
-    overview = coldchain_db.get_fleet_overview()
+    owner = scope_owner(get_request_user(request))
+    overview = coldchain_db.get_fleet_overview(owner_username=owner)
     return overview
 
 
 @devices_router.get("/api/v1/devices")
-async def list_devices():
+async def list_devices(request: Request):
     """Lists all registered devices matching frontend expectations."""
-    return {"devices": coldchain_db.get_devices()}
+    owner = scope_owner(get_request_user(request))
+    return {"devices": coldchain_db.get_devices(owner_username=owner)}
 
 
 @devices_router.post("/api/v1/devices", status_code=status.HTTP_201_CREATED)
-async def register_new_device(body: DeviceCreatePayload):
+async def register_new_device(body: DeviceCreatePayload, request: Request):
     """Registers a new vehicle hardware tracker and updates materialized hot state."""
     if body.target_min_c >= body.target_max_c:
         raise HTTPException(
             status_code=400,
             detail="Target minimum temperature must be strictly less than target maximum temperature"
         )
+    user = get_request_user(request)
+    owner = scope_owner(user)
     payload = body.model_dump()
+    if user:
+        payload["owner_username"] = user["username"]
 
     try:
         created = coldchain_db.register_device(payload)
         coldchain_engine.sync_devices()
-        overview = coldchain_db.get_fleet_overview()
+        overview = coldchain_db.get_fleet_overview(owner_username=owner)
 
-        await manager.broadcast({
-            "type": "INITIAL_FLEET_STATE",
-            "server_ts_ms": int(time.time() * 1000),
-            "query_latency_ms": overview.get("query_latency_ms", 0.1),
-            "fleet": overview.get("fleet_table", [])
-        })
+        await manager.broadcast_fleet_sync()
 
         return {"device": created, "overview": overview}
     except Exception as e:
@@ -97,16 +99,26 @@ async def register_new_device(body: DeviceCreatePayload):
 
 
 @devices_router.get("/api/v1/devices/{device_id}")
-async def get_device_by_id(device_id: str):
+async def get_device_by_id(device_id: str, request: Request):
     dev = coldchain_db.get_device(device_id)
     if not dev:
         raise HTTPException(status_code=404, detail=f"Device {device_id} not found")
+    owner = scope_owner(get_request_user(request))
+    if owner and dev.get("owner_username") != owner:
+        raise HTTPException(status_code=403, detail="Not authorized for this device")
     return dev
 
 
 @devices_router.put("/api/v1/devices/{device_id}")
-async def update_device_by_id(device_id: str, body: DeviceUpdatePayload):
+async def update_device_by_id(device_id: str, body: DeviceUpdatePayload, request: Request):
     """Updates vehicle metadata (name, cargo, min/max thresholds, IMEI) and broadcasts state."""
+    existing = coldchain_db.get_device(device_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"Device {device_id} not found")
+    owner = scope_owner(get_request_user(request))
+    if owner and existing.get("owner_username") != owner:
+        raise HTTPException(status_code=403, detail="Not authorized to update this device")
+
     payload = body.model_dump(exclude_none=True)
     target_min = payload.get("target_min_c")
     target_max = payload.get("target_max_c")
@@ -121,31 +133,28 @@ async def update_device_by_id(device_id: str, body: DeviceUpdatePayload):
         raise HTTPException(status_code=404, detail=f"Device {device_id} not found")
 
     coldchain_engine.sync_devices()
-    overview = coldchain_db.get_fleet_overview()
+    overview = coldchain_db.get_fleet_overview(owner_username=owner)
 
-    await manager.broadcast({
-        "type": "INITIAL_FLEET_STATE",
-        "server_ts_ms": int(time.time() * 1000),
-        "query_latency_ms": overview.get("query_latency_ms", 0.1),
-        "fleet": overview.get("fleet_table", [])
-    })
+    await manager.broadcast_fleet_sync()
 
     return {"device": updated, "overview": overview}
 
 
 @devices_router.delete("/api/v1/devices/{device_id}")
-async def delete_device(device_id: str):
+async def delete_device(device_id: str, request: Request):
+    existing = coldchain_db.get_device(device_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"Device {device_id} not found")
+    owner = scope_owner(get_request_user(request))
+    if owner and existing.get("owner_username") != owner:
+        raise HTTPException(status_code=403, detail="Not authorized to delete this device")
+
     ok = coldchain_db.delete_device(device_id)
     if not ok:
         raise HTTPException(status_code=404, detail=f"Device {device_id} not found")
     coldchain_engine.sync_devices()
-    overview = coldchain_db.get_fleet_overview()
+    overview = coldchain_db.get_fleet_overview(owner_username=owner)
 
-    await manager.broadcast({
-        "type": "INITIAL_FLEET_STATE",
-        "server_ts_ms": int(time.time() * 1000),
-        "query_latency_ms": overview.get("query_latency_ms", 0.1),
-        "fleet": overview.get("fleet_table", [])
-    })
+    await manager.broadcast_fleet_sync()
 
     return {"deleted": True, "device_id": device_id, "message": f"Device {device_id} removed", "overview": overview}

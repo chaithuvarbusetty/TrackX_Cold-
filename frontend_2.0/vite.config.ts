@@ -33,6 +33,20 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    build: {
+      chunkSizeWarningLimit: 750,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              { name: 'vendor-three', test: /node_modules[\\/]three/ },
+              { name: 'vendor-leaflet', test: /node_modules[\\/]leaflet/ },
+              { name: 'vendor-icons', test: /node_modules[\\/]lucide-react/ },
+            ],
+          },
+        },
+      },
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.

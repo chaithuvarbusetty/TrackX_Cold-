@@ -62,7 +62,16 @@ async def get_latest_telemetry(device_id: str):
     t_max = float(dev["target_max_c"]) if dev else 8.0
 
     history = coldchain_db.get_device_telemetry_history(device_id, limit=60)
-    samples = [{"recorded_at_ms": p["recorded_at_ms"], "cargo_temp_c": p["cargo_temp_c"]} for p in history]
+    samples = [
+        {
+            "recorded_at_ms": p["recorded_at_ms"],
+            "cargo_temp_c": p["cargo_temp_c"],
+            "ambient_temp_c": p.get("ambient_temp_c"),
+            "door_status": p.get("door_status"),
+            "compressor_active": p.get("compressor_active"),
+        }
+        for p in history
+    ]
     forecast = compute_thermal_forecast(samples, t_min, t_max)
 
     return {
@@ -559,7 +568,13 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
             st.tamper = tamper
             st.distance_km = dist
             st.battery_pct = battery
-            st.recent_samples.append({"recorded_at_ms": now_ms, "cargo_temp_c": cargo_temp})
+            st.recent_samples.append({
+                "recorded_at_ms": now_ms,
+                "cargo_temp_c": cargo_temp,
+                "ambient_temp_c": ambient_temp,
+                "door_status": door,
+                "compressor_active": compressor,
+            })
             if len(st.recent_samples) > 20:
                 st.recent_samples.pop(0)
 

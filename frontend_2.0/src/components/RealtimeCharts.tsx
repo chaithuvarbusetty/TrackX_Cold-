@@ -550,7 +550,7 @@ export const LiveOscilloscopeChart: React.FC<{
         textAnchor="end"
         className="fill-blue-700 text-[10px] font-mono font-medium"
       >
-        SEQ #{latest.seq} · {new Date(latest.recorded_at_ms).toLocaleTimeString([], { hour12: false })}
+        {new Date(latest.recorded_at_ms).toLocaleTimeString([], { hour12: false })}
       </text>
     </svg>
   );

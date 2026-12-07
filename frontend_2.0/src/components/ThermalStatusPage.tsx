@@ -1,6 +1,7 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Calendar,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -13,6 +14,7 @@ import type {
   FleetTableRow,
   ModuleId,
   TemperatureForecast,
+  TempTrendPoint,
 } from '../shared/types';
 import { evaluateVehicleThermalFlow } from '../utils/thermalFlow';
 import { CargoHeroBanner, VehicleCargoBadge } from './CargoShell';
@@ -56,31 +58,29 @@ export const ThermalStatusPage: React.FC<ThermalStatusPageProps> = ({
   const currentRow: FleetTableRow | undefined =
     fleet_table[activeIdx] ?? fleet_table[0];
 
-  if (!currentRow) {
-    return (
-      <div className="surface-panel rounded-xl p-8 text-center text-sm text-slate-600">
-        No fleet units available for thermal evaluation.
-      </div>
-    );
-  }
-
-  const evalResult = evaluateVehicleThermalFlow(currentRow);
-  const stage = evalResult.stage;
+  const evalResult = currentRow ? evaluateVehicleThermalFlow(currentRow) : null;
+  const stage = evalResult?.stage ?? 'OPTIMAL';
 
   const thermalTelemetry = useMemo(() => {
+    if (!currentRow || !evalResult) return null;
     const rawTemp = currentRow.current_temp_c;
     const temp =
       rawTemp !== null && rawTemp !== undefined && !isNaN(Number(rawTemp))
         ? Number(rawTemp)
-        : 29.0;
+        : null;
     const minT = evalResult.criticalLowC ?? 2.0;
     const maxT = evalResult.criticalHighC ?? 8.0;
     const tempBand =
-      temp > maxT ? 'above_critical' : temp < minT ? 'below_critical' : 'optimal';
+      temp === null
+        ? 'optimal'
+        : temp > maxT
+          ? 'above_critical'
+          : temp < minT
+            ? 'below_critical'
+            : 'optimal';
     const isAlert =
       stage === 'CRITICAL' ||
-      temp > maxT ||
-      temp < minT ||
+      (temp !== null && (temp > maxT || temp < minT)) ||
       currentRow.security === 'OPEN';
     return {
       callsign: currentRow.device_id,
@@ -97,6 +97,66 @@ export const ThermalStatusPage: React.FC<ThermalStatusPageProps> = ({
       cameraPreset: 'node' as const,
     };
   }, [currentRow, evalResult, stage]);
+
+  const [auditMode, setAuditMode] = useState<'live' | 'date'>('live');
+  const [auditDate, setAuditDate] = useState<string>(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  const [histLoading, setHistLoading] = useState(false);
+  const [histAi, setHistAi] = useState<{
+    forecast: TemperatureForecast;
+    recent_temps: number[];
+    hourly_trend: TempTrendPoint[];
+    window_summary: {
+      packet_count: number;
+      min_temp_c: number | null;
+      max_temp_c: number | null;
+      avg_temp_c: number | null;
+      door_open_events: number;
+      excursion_packets: number;
+    };
+  } | null>(null);
+
+  const activeDeviceId = currentRow?.device_id;
+
+  useEffect(() => {
+    if (auditMode !== 'date' || !auditDate || !activeDeviceId) return;
+    const [y, m, d] = auditDate.split('-').map(Number);
+    if (!y || !m || !d) return;
+    const fromMs = new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+    const toMs = new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
+    let cancelled = false;
+    setHistLoading(true);
+    fetch(
+      `/api/v1/ai/${encodeURIComponent(activeDeviceId)}/latest?from_ms=${fromMs}&to_ms=${toMs}`
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        setHistAi({
+          forecast: data.temperature_forecast,
+          recent_temps: data.recent_temps ?? [],
+          hourly_trend: data.hourly_trend ?? [],
+          window_summary: data.window_summary,
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setHistLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [auditMode, auditDate, activeDeviceId]);
+
+  if (!currentRow || !evalResult || !thermalTelemetry) {
+    return (
+      <div className="surface-panel rounded-xl p-8 text-center text-sm text-slate-600">
+        No fleet units available for thermal evaluation.
+      </div>
+    );
+  }
 
   const warningOrCriticalUnits = fleet_table.filter((r) => {
     const ev = evaluateVehicleThermalFlow(r);
@@ -530,78 +590,201 @@ export const ThermalStatusPage: React.FC<ThermalStatusPageProps> = ({
         </div>
       </section>
 
-      {/* Bottom Row: 24h Thermal Envelope + AI Forecast */}
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="surface-panel rounded-xl p-5 lg:col-span-7">
-          <div className="mb-3 flex items-center justify-between">
-            <div>
-              <h2 className="font-display text-base font-semibold text-slate-900">
-                24-Hour Fleet Thermal Envelope
-              </h2>
-              <p className="text-xs text-slate-500">
-                Aggregated across {total_db_rows.toLocaleString()} stored telemetry packets
-              </p>
-            </div>
-            <span className="font-mono text-xs font-semibold text-emerald-700">
-              2.0–8.0°C Band
+      {/* Bottom Row: Thermal AI Window Selector + 24h Envelope + AI Forecast */}
+      <div className="surface-panel rounded-xl px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <Calendar className="h-4 w-4 text-blue-600" />
+          <span className="font-semibold text-slate-700">Thermal AI Window:</span>
+          <button
+            type="button"
+            onClick={() => setAuditMode('live')}
+            className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+              auditMode === 'live'
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            Live Stream
+          </button>
+          <input
+            type="date"
+            aria-label="Select past date for AI thermal audit"
+            value={auditDate}
+            onChange={(e) => {
+              if (e.target.value) {
+                setAuditDate(e.target.value);
+                setAuditMode('date');
+              }
+            }}
+            className={`h-8 rounded-md border px-2 font-mono text-xs cursor-pointer ${
+              auditMode === 'date'
+                ? 'border-blue-600 bg-blue-50 text-blue-900 font-semibold'
+                : 'border-slate-300 bg-white text-slate-700'
+            }`}
+          />
+          {histLoading && (
+            <span className="text-slate-500 animate-pulse font-mono">Analyzing {auditDate}...</span>
+          )}
+        </div>
+
+        {auditMode === 'date' && histAi?.window_summary && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-slate-600 tabular-nums">
+            <span>
+              Packets: <strong className="text-slate-900">{histAi.window_summary.packet_count}</strong>
+            </span>
+            <span>
+              Range:{' '}
+              <strong className="text-slate-900">
+                {histAi.window_summary.min_temp_c != null ? `${histAi.window_summary.min_temp_c.toFixed(1)}°C` : '--'}
+                {' – '}
+                {histAi.window_summary.max_temp_c != null ? `${histAi.window_summary.max_temp_c.toFixed(1)}°C` : '--'}
+              </strong>
+            </span>
+            <span>
+              Door Opens:{' '}
+              <strong className={histAi.window_summary.door_open_events > 0 ? 'text-amber-700' : 'text-slate-900'}>
+                {histAi.window_summary.door_open_events}
+              </strong>
+            </span>
+            <span>
+              Excursions:{' '}
+              <strong className={histAi.window_summary.excursion_packets > 0 ? 'text-rose-600' : 'text-emerald-700'}>
+                {histAi.window_summary.excursion_packets}
+              </strong>
             </span>
           </div>
-          <Temp24hChart data={temperature_trend_24h} />
-        </div>
+        )}
+      </div>
 
-        <div className="surface-panel rounded-xl p-5 lg:col-span-5 flex flex-col justify-between">
-          <div>
-            <div className="mb-2 flex items-center justify-between">
+      {(() => {
+        const activeForecast = auditMode === 'date' && histAi ? histAi.forecast : forecast;
+        const activeTrend = auditMode === 'date' && histAi ? histAi.hourly_trend : temperature_trend_24h;
+        const activeRecentTemps =
+          auditMode === 'date' && histAi
+            ? histAi.recent_temps
+            : (currentRow.history_temps || []).filter((t): t is number => t !== null && !isNaN(t));
+
+        return (
+          <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <div className="surface-panel rounded-xl p-5 lg:col-span-7">
+              <div className="mb-3 flex items-center justify-between">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-slate-900">
+                    {auditMode === 'date'
+                      ? `${currentRow.device_id} Thermal Envelope (${auditDate})`
+                      : '24-Hour Fleet Thermal Envelope'}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {auditMode === 'date'
+                      ? `${histAi?.window_summary.packet_count ?? 0} packets analyzed for ${auditDate}`
+                      : `Aggregated across ${total_db_rows.toLocaleString()} stored telemetry packets`}
+                  </p>
+                </div>
+                <span className="font-mono text-xs font-semibold text-emerald-700">
+                  {currentRow.target_min_c.toFixed(1)}–{currentRow.target_max_c.toFixed(1)}°C Band
+                </span>
+              </div>
+              {activeTrend.length === 0 ? (
+                <div className="py-16 text-center text-xs text-slate-500">
+                  No thermal readings recorded for {currentRow.device_id} on {auditDate}.
+                </div>
+              ) : (
+                <Temp24hChart data={activeTrend} />
+              )}
+            </div>
+
+            <div className="surface-panel rounded-xl p-5 lg:col-span-5 flex flex-col justify-between">
               <div>
-                <h2 className="font-display text-base font-semibold text-slate-900">
-                  Predictive Excursion Horizon
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Projection for {currentRow.device_id}
-                </p>
+                <div className="mb-2 flex items-center justify-between">
+                  <div>
+                    <h2 className="font-display text-base font-semibold text-slate-900">
+                      {auditMode === 'date' ? `Historical AI Audit (${auditDate})` : 'Predictive Excursion Horizon'}
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      {auditMode === 'date' ? `Post-mortem for ${currentRow.device_id}` : `Projection for ${currentRow.device_id}`}
+                    </p>
+                  </div>
+                  <span
+                    className={`font-mono text-xs font-bold ${
+                      activeForecast.risk_level === 'HIGH'
+                        ? 'text-rose-600'
+                        : activeForecast.risk_level === 'MODERATE'
+                          ? 'text-amber-600'
+                          : 'text-emerald-700'
+                    }`}
+                  >
+                    {activeForecast.risk_level} ({activeForecast.excursion_risk_pct}%)
+                  </span>
+                </div>
+                <AiForecastChart
+                  recentTemps={activeRecentTemps}
+                  forecast={activeForecast}
+                  targetMaxC={currentRow.target_max_c}
+                />
               </div>
-              <span
-                className={`font-mono text-xs font-bold ${
-                  forecast.risk_level === 'HIGH'
-                    ? 'text-rose-600'
-                    : forecast.risk_level === 'MODERATE'
-                      ? 'text-amber-600'
-                      : 'text-emerald-700'
-                }`}
-              >
-                {forecast.risk_level} ({forecast.excursion_risk_pct}%)
-              </span>
-            </div>
-            <AiForecastChart
-              recentTemps={(currentRow.history_temps || []).filter((t): t is number => t !== null && !isNaN(t))}
-              forecast={forecast}
-              targetMaxC={currentRow.target_max_c}
-            />
-          </div>
 
-          <div className="mt-3 grid grid-cols-3 gap-4 border-t border-slate-200 pt-3 font-mono text-xs tabular-nums">
-            <div>
-              <div className="text-[11px] text-slate-500">+15 min</div>
-              <div className="font-bold text-slate-900">
-                {forecast.predicted_15m_c !== null ? `${forecast.predicted_15m_c.toFixed(2)}°C` : '--'}
+              <div className="mt-3 grid grid-cols-3 gap-4 border-t border-slate-200 pt-3 font-mono text-xs tabular-nums">
+                <div>
+                  <div className="text-[11px] text-slate-500">+15 min</div>
+                  <div className="font-bold text-slate-900">
+                    {activeForecast.predicted_15m_c !== null ? `${activeForecast.predicted_15m_c.toFixed(2)}°C` : '--'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">+30 min</div>
+                  <div className="font-bold text-blue-700">
+                    {activeForecast.predicted_30m_c !== null ? `${activeForecast.predicted_30m_c.toFixed(2)}°C` : '--'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Slope</div>
+                  <div className="font-bold text-slate-900">
+                    {activeForecast.rate_c_per_min >= 0 ? '+' : ''}
+                    {activeForecast.rate_c_per_min.toFixed(3)}°/m
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/80 p-3 text-xs space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-700">
+                    Root Cause:{' '}
+                    <span className="text-slate-900">{activeForecast.root_cause || 'Nominal Cooling'}</span>
+                  </span>
+                  <span
+                    className={`rounded px-2 py-0.5 font-mono text-[11px] font-bold ${
+                      activeForecast.minutes_to_breach === 0
+                        ? 'bg-rose-100 text-rose-700'
+                        : activeForecast.minutes_to_breach != null
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-emerald-100 text-emerald-800'
+                    }`}
+                  >
+                    {activeForecast.minutes_to_breach === 0
+                      ? 'Threshold Breached'
+                      : activeForecast.minutes_to_breach != null
+                        ? `Breach in ~${activeForecast.minutes_to_breach.toFixed(1)}m`
+                        : 'Stable Window'}
+                  </span>
+                </div>
+                {activeForecast.contributing_factors && activeForecast.contributing_factors.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeForecast.contributing_factors.map((f, i) => (
+                      <span
+                        key={i}
+                        className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10px] text-slate-600"
+                      >
+                        {f}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <p className="text-[11px] text-slate-600 leading-relaxed">{activeForecast.recommendation}</p>
               </div>
             </div>
-            <div>
-              <div className="text-[11px] text-slate-500">+30 min</div>
-              <div className="font-bold text-blue-700">
-                {forecast.predicted_30m_c !== null ? `${forecast.predicted_30m_c.toFixed(2)}°C` : '--'}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-slate-500">Slope</div>
-              <div className="font-bold text-slate-900">
-                {forecast.rate_c_per_min >= 0 ? '+' : ''}
-                {forecast.rate_c_per_min.toFixed(3)}°/m
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
+          </section>
+        );
+      })()}
     </div>
   );
 };

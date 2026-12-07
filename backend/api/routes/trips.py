@@ -7,7 +7,8 @@ Trip Analytics, Route Replays, and Journey Stoppage Routes for ColdChain CMS.
 """
 
 from typing import Optional, Dict, Any
-from fastapi import APIRouter, HTTPException, Query, Body
+from fastapi import APIRouter, HTTPException, Query, Body, Request
+from ...core.auth import get_request_user, scope_owner
 from ...database.coldchain_db import coldchain_db
 
 trips_router = APIRouter(tags=["Trips"])
@@ -15,12 +16,17 @@ trips_router = APIRouter(tags=["Trips"])
 
 @trips_router.get("/api/v1/trips")
 async def list_trips(
+    request: Request,
     device_id: Optional[str] = Query(None),
     date: Optional[str] = Query(None),
     days: Optional[int] = Query(None),
 ):
     """Retrieves logged journeys filtered by vehicle, exact date (YYYY-MM-DD), or trailing days."""
+    owner = scope_owner(get_request_user(request))
     trips = coldchain_db.get_trips(device_id=device_id, date_str=date, days=days)
+    if owner is not None:
+        owned_ids = {d["device_id"] for d in coldchain_db.get_devices(owner_username=owner)}
+        trips = [t for t in trips if t.get("device_id") in owned_ids]
     return {"trips": trips}
 
 

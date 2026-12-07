@@ -24,6 +24,9 @@ export function formatLiveClock(ms: number): string {
 }
 
 export function formatRelativeAge(lastSeenMs: number, nowMs: number): string {
+  if (!lastSeenMs || lastSeenMs <= 0 || !Number.isFinite(lastSeenMs)) {
+    return 'Awaiting';
+  }
   const sec = Math.max(0, Math.floor((nowMs - lastSeenMs) / 1000));
   if (sec < 2) return 'Live (0s)';
   if (sec < 60) return `${sec}s ago`;

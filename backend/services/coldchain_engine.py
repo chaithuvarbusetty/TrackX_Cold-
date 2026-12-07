@@ -110,6 +110,9 @@ def compute_thermal_forecast(
             "excursion_risk_pct": 0,
             "risk_level": "LOW",
             "baseline_ready": False,
+            "minutes_to_breach": None,
+            "root_cause": "Probe Standby",
+            "contributing_factors": ["No active temperature samples recorded"],
             "recommendation": "No temperature telemetry recorded today · Sensor probe in standby."
         }
     ordered = sorted(valid_samples, key=lambda s: s["recorded_at_ms"])
@@ -124,6 +127,9 @@ def compute_thermal_forecast(
             "excursion_risk_pct": 0,
             "risk_level": "LOW",
             "baseline_ready": False,
+            "minutes_to_breach": None,
+            "root_cause": "Acquiring Baseline",
+            "contributing_factors": [f"{len(ordered)}/3 thermal packets collected"],
             "recommendation": f"Acquiring thermal baseline ({len(ordered)}/3 packets)."
         }
 
@@ -167,9 +173,50 @@ def compute_thermal_forecast(
 
     risk_level = "HIGH" if risk_pct >= 70 else ("MODERATE" if risk_pct >= 35 else "LOW")
 
-    # Situational AI Prescriptions
+    # Situational AI Root-Cause & Time-to-Threshold Analysis
     is_door_open = str(latest_pkt.get("door_status", "")).upper() == "OPEN"
+    door_open_count = sum(1 for s in ordered if str(s.get("door_status", "")).upper() == "OPEN")
     is_compressor_active = bool(latest_pkt.get("compressor_active", True))
+    effective_rate = slope * ambient_penalty
+
+    minutes_to_breach: Optional[float] = None
+    if current > target_max_c or current < target_min_c:
+        minutes_to_breach = 0.0
+    elif effective_rate > 0.002:
+        est = (target_max_c - current) / effective_rate
+        if est <= 240.0:
+            minutes_to_breach = round(est, 1)
+    elif effective_rate < -0.002:
+        est = (current - target_min_c) / abs(effective_rate)
+        if est <= 240.0:
+            minutes_to_breach = round(est, 1)
+
+    contributing_factors: List[str] = []
+    if is_door_open or door_open_count > 0:
+        contributing_factors.append(
+            f"Door OPEN ({door_open_count}/{len(ordered)} recent packets)"
+        )
+    if not is_compressor_active:
+        contributing_factors.append("Reefer compressor INACTIVE")
+    if ambient is not None and (ambient > 35.0 or (ambient - current) > 25.0):
+        contributing_factors.append(
+            f"High ambient thermal gradient ({ambient:.1f}°C vs {current:.1f}°C)"
+        )
+    if abs(slope) > 0.02:
+        contributing_factors.append(f"Thermal drift {slope:+.2f}°C/min")
+
+    if (is_door_open or door_open_count >= 2) and (slope > 0.03 or current > target_max_c):
+        root_cause = "Door Breach Heat Ingress"
+    elif not is_compressor_active and (slope > 0.02 or current > target_max_c):
+        root_cause = "Compressor / Reefer Idle"
+    elif ambient is not None and ambient > 35.0 and slope > 0.02:
+        root_cause = "High Ambient Thermal Load"
+    elif current > target_max_c or current < target_min_c:
+        root_cause = "Active Thermal Excursion"
+    elif risk_level in ("HIGH", "MODERATE"):
+        root_cause = "Gradual Thermal Drift"
+    else:
+        root_cause = "Nominal Cooling"
 
     if current > target_max_c:
         recommendation = f"CRITICAL: Chamber temp ({current:.1f}°C) exceeds {target_max_c:.1f}°C ceiling. Verify evaporator airflow and hold cargo doors sealed."
@@ -180,7 +227,8 @@ def compute_thermal_forecast(
     elif ambient is not None and ambient > 38.0 and slope > 0.03:
         recommendation = f"EXTREME AMBIENT HEAT ({ambient:.1f}°C): High thermal gradient on container walls. Maintain continuous compressor duty."
     elif risk_level == "HIGH":
-        recommendation = f"THERMAL DRIFT PRE-ALERT: Projected to breach {target_max_c:.1f}°C within 30 minutes at current rate (+{slope:.2f}°C/min)."
+        breach_txt = f"~{minutes_to_breach:.0f}m" if minutes_to_breach is not None else "30m"
+        recommendation = f"THERMAL DRIFT PRE-ALERT: Projected to breach {target_max_c:.1f}°C in {breach_txt} at current rate ({slope:+.2f}°C/min)."
     elif risk_level == "MODERATE":
         recommendation = "MILD THERMAL WARMING: Monitor door dwell intervals and maintain 2.0–8.0°C GDP band."
     else:
@@ -195,6 +243,9 @@ def compute_thermal_forecast(
         "excursion_risk_pct": risk_pct,
         "risk_level": risk_level,
         "baseline_ready": True,
+        "minutes_to_breach": minutes_to_breach,
+        "root_cause": root_cause,
+        "contributing_factors": contributing_factors,
         "recommendation": recommendation
     }
 

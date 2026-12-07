@@ -479,7 +479,22 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
           </div>
 
           <div className="divide-y divide-slate-900/10 flex-1 overflow-y-auto">
-            {fleet_table.map((row) => {
+            {fleet_table.length === 0 ? (
+              <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
+                <p className="text-sm font-semibold text-slate-700">No devices are found</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Register a cold-chain gateway in Vehicle Monitoring to begin live tracking.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onNavigateModule('vehicle-readings')}
+                  className="mt-3 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
+                >
+                  Register Device
+                </button>
+              </div>
+            ) : (
+              fleet_table.map((row) => {
               const isSelected = row.device_id === selectedDeviceId;
               const isReal = row.device_id === 'GW-001';
               const hasTemp = row.current_temp_c !== null && row.current_temp_c !== undefined && !isNaN(row.current_temp_c);
@@ -548,7 +563,8 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
                   </div>
                 </button>
               );
-            })}
+            })
+            )}
           </div>
         </div>
       </section>

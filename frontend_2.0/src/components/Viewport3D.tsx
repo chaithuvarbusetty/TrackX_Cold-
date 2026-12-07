@@ -88,13 +88,15 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const rawTemp = t.temperatureC;
     const temp = rawTemp !== null && rawTemp !== undefined && !isNaN(Number(rawTemp))
       ? Number(rawTemp)
-      : 29.0;
-    const tempBand = t.tempBand || (temp > 8.0 ? 'above_critical' : temp < 2.0 ? 'below_critical' : 'optimal');
-    const isAlert = t.isAlertActive ?? (temp > 8.0 || t.doorState === 'open');
+      : null;
+    const tempBand =
+      t.tempBand ||
+      (temp === null ? 'optimal' : temp > 8.0 ? 'above_critical' : temp < 2.0 ? 'below_critical' : 'optimal');
+    const isAlert = t.isAlertActive ?? ((temp !== null && temp > 8.0) || t.doorState === 'open');
     return {
       callsign: t.callsign || 'GW-001',
       accentHex: t.accentHex ?? 0x2563eb,
-      temperatureC: temp,
+      temperatureC: temp ?? 5.0,
       tempBand,
       doorState: t.doorState || 'closed',
       compressorActive: t.compressorActive ?? true,
@@ -277,10 +279,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     );
   }
 
-  const tempDisplay =
-    effectiveVisualState.temperatureC != null && !isNaN(effectiveVisualState.temperatureC)
-      ? `${effectiveVisualState.temperatureC.toFixed(1)}°C`
-      : '--.-°C';
+  const hasLiveTemp = visualState
+    ? visualState.temperatureC != null && !isNaN(visualState.temperatureC)
+    : telemetry?.temperatureC != null && !isNaN(Number(telemetry.temperatureC));
+  const tempDisplay = hasLiveTemp
+    ? `${effectiveVisualState.temperatureC.toFixed(1)}°C`
+    : '--.-°C';
 
   const isStreetMode = activePreset === 'street360';
   const svContext = effectiveVisualState.streetViewContext;

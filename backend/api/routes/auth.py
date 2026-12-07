@@ -78,7 +78,18 @@ async def login(payload: LoginPayload, request: Request, response: Response):
         secure=is_https,
         path="/",
     )
-    return {"authenticated": True, "username": user["username"], "role": user["role"]}
+    admin_user = os.environ.get("ADMIN_USERNAME", "admin").strip()
+    if user["username"] == admin_user:
+        email = os.environ.get("ADMIN_EMAIL", "").strip()
+    else:
+        db_u = coldchain_db.get_user(user["username"])
+        email = str(db_u.get("email") or "") if db_u else ""
+    return {
+        "authenticated": True,
+        "username": user["username"],
+        "email": email,
+        "role": user["role"],
+    }
 
 
 @auth_router.post("/api/v1/auth/register", status_code=status.HTTP_201_CREATED)
@@ -87,19 +98,26 @@ async def register(payload: RegisterPayload, request: Request, response: Respons
     uname = payload.username.strip()
     mail = payload.email.strip().lower()
     admin_user = os.environ.get("ADMIN_USERNAME", "admin").strip()
+    admin_email = os.environ.get("ADMIN_EMAIL", "").strip().lower()
     if uname.lower() == admin_user.lower() or coldchain_db.get_user(uname):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Username is already registered",
         )
-    if coldchain_db.get_user_by_email(mail):
+    if (admin_email and mail == admin_email) or coldchain_db.get_user_by_email(mail):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Email is already registered",
         )
 
     pw_hash = hash_password(payload.password)
-    created = coldchain_db.create_user(uname, mail, pw_hash, role="operator")
+    try:
+        created = coldchain_db.create_user(uname, mail, pw_hash, role="operator")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Unable to create account: {exc}",
+        )
     token = create_session_token(created["username"], created["role"])
     is_https = (
         request.url.scheme == "https"
@@ -134,8 +152,16 @@ async def get_current_user(request: Request):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required",
         )
+    uname = str(payload.get("sub", "admin"))
+    admin_user = os.environ.get("ADMIN_USERNAME", "admin").strip()
+    if uname == admin_user:
+        email = os.environ.get("ADMIN_EMAIL", "").strip()
+    else:
+        db_u = coldchain_db.get_user(uname)
+        email = str(db_u.get("email") or "") if db_u else ""
     return {
         "authenticated": True,
-        "username": payload.get("sub", "admin"),
+        "username": uname,
+        "email": email,
         "role": payload.get("role", "admin"),
     }

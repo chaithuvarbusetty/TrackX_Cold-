@@ -417,6 +417,10 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
 
     const seenIds = new Set<string>();
     for (const row of activeRows) {
+      if (row.lat == null || row.lng == null) continue;
+      const latNum = Number(row.lat);
+      const lngNum = Number(row.lng);
+      if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) continue;
       seenIds.add(row.device_id);
       const isSelected = row.device_id === selectedDeviceId;
       const existing = markersRef.current.get(row.device_id);
@@ -454,8 +458,6 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
         </div>
       `;
 
-      const latNum = Number(row.lat);
-      const lngNum = Number(row.lng);
       if (existing) {
         existing.setLatLng([latNum, lngNum]);
         existing.setIcon(icon);
@@ -634,11 +636,18 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
 
     if (mode === 'trip' && tripWaypoints.length > 0) {
       const allCoords = tripWaypoints.map((w) => [w.lat, w.lng] as [number, number]);
-      // Base / Planned full route: Clean solid slate line without dots
+      // Base / Planned full route: White casing + Dark Blue line
       L.polyline(allCoords, {
-        color: '#94a3b8',
+        color: '#ffffff',
+        weight: 6.5,
+        opacity: 0.9,
+        lineCap: 'round',
+        lineJoin: 'round',
+      }).addTo(group);
+      L.polyline(allCoords, {
+        color: '#1e3a8a',
         weight: 4,
-        opacity: 0.75,
+        opacity: 0.92,
         lineCap: 'round',
         lineJoin: 'round',
       }).addTo(group);
@@ -756,7 +765,7 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
   ]);
 
   return (
-    <div className={`relative w-full overflow-hidden rounded-xl border border-slate-300 ${heightClass}`}>
+    <div className={`relative isolate z-0 w-full overflow-hidden rounded-xl border border-slate-300 ${heightClass}`}>
       <div ref={containerRef} className="h-full w-full" />
 
       <div className="absolute right-2.5 top-2.5 z-[500] flex flex-wrap items-center gap-2">

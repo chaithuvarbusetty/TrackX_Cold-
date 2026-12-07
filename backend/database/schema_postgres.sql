@@ -20,8 +20,10 @@ CREATE TABLE IF NOT EXISTS devices (
     target_max_c DOUBLE PRECISION NOT NULL DEFAULT 8.0,
     sampling_interval_sec INTEGER NOT NULL DEFAULT 2,
     route_id INTEGER NOT NULL DEFAULT 0,
+    owner_username VARCHAR(64),
     created_at_ms BIGINT NOT NULL
 );
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS owner_username VARCHAR(64);
 
 -- 3. High-Velocity Telemetry Time-Series Logs
 CREATE TABLE IF NOT EXISTS telemetry_logs (
@@ -218,6 +220,17 @@ CREATE INDEX IF NOT EXISTS idx_alerts_dev_status_ts
 
 CREATE INDEX IF NOT EXISTS idx_alerts_device_ts
     ON alerts (device_id, created_at_ms DESC);
+
+-- 11. Operator & Admin User Accounts
+CREATE TABLE IF NOT EXISTS users (
+    username VARCHAR(64) PRIMARY KEY,
+    email VARCHAR(160),
+    password_hash TEXT NOT NULL,
+    role VARCHAR(32) NOT NULL DEFAULT 'operator',
+    created_at_ms BIGINT NOT NULL
+);
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(160);
 
 -- OPTIONAL: If TimescaleDB is installed, execute:
 -- SELECT create_hypertable('telemetry_logs', 'recorded_at_time', if_not_exists => TRUE);

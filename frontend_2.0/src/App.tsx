@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Lock, X } from 'lucide-react';
+import { AlertTriangle, Eye, EyeOff, Lock, X } from 'lucide-react';
 import type {
   AlertItem,
   AlertStatus,
@@ -128,6 +128,7 @@ export default function App() {
   const [diagnostics, setDiagnostics] = useState<DbDiagnosticsPayload | null>(null);
 
   const [selectedHistory, setSelectedHistory] = useState<TelemetryPoint[]>([]);
+  const [backendForecast, setBackendForecast] = useState<TemperatureForecast | null>(null);
   const [streamPaused, setStreamPaused] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [monitoringDetailOpen, setMonitoringDetailOpen] = useState(false);
@@ -139,10 +140,17 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
+  const [currentUser, setCurrentUser] = useState<{
+    username: string;
+    email?: string;
+    role: string;
+  } | null>(null);
   const [loginUsername, setLoginUsername] = useState('');
   const [registerEmail, setRegisterEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginSubmitting, setLoginSubmitting] = useState(false);
@@ -164,10 +172,26 @@ export default function App() {
 
   useEffect(() => {
     fetch('/api/v1/auth/me')
-      .then((r) => {
-        setAuthenticated(r.ok);
+      .then(async (r) => {
+        if (!r.ok) {
+          setAuthenticated(false);
+          setCurrentUser(null);
+          return;
+        }
+        const data = await r.json().catch(() => null);
+        setAuthenticated(true);
+        if (data?.username) {
+          setCurrentUser({
+            username: String(data.username),
+            email: data.email ? String(data.email) : undefined,
+            role: String(data.role || 'operator'),
+          });
+        }
       })
-      .catch(() => setAuthenticated(false))
+      .catch(() => {
+        setAuthenticated(false);
+        setCurrentUser(null);
+      })
       .finally(() => setAuthChecking(false));
   }, []);
 
@@ -198,27 +222,53 @@ export default function App() {
   }, []);
 
   const loadInitialData = useCallback(async () => {
-    const [ovRes, devRes, geoRes, alertRes, diagRes] = await Promise.all([
-      fetch('/api/v1/fleet/overview').then((r) => r.json()),
-      fetch('/api/v1/devices').then((r) => r.json()),
-      fetch('/api/v1/geofences').then((r) => r.json()),
-      fetch('/api/v1/alerts').then((r) => r.json()),
-      fetch('/api/v1/db/diagnostics').then((r) => r.json()),
+    const [ovResp, devResp, geoResp, alertResp, diagResp] = await Promise.all([
+      fetch('/api/v1/fleet/overview'),
+      fetch('/api/v1/devices'),
+      fetch('/api/v1/geofences'),
+      fetch('/api/v1/alerts'),
+      fetch('/api/v1/db/diagnostics'),
     ]);
-    setOverview(ovRes);
-    setDevices(devRes.devices ?? []);
-    setGeofences(geoRes.geofences ?? []);
-    const initialAlerts: AlertItem[] = alertRes.alerts ?? [];
-    setAlerts(initialAlerts);
-    initialAlerts.forEach((a) => seenToastIdsRef.current.add(a.alert_id));
-    setDiagnostics(diagRes);
+    if (ovResp.ok) {
+      const ovData = (await ovResp.json()) as FleetOverviewPayload;
+      setOverview(ovData);
+      const ids = new Set((ovData.fleet_table ?? []).map((r) => r.device_id));
+      if (!ids.has(selectedDeviceRef.current)) {
+        setSelectedDeviceId(ovData.fleet_table?.[0]?.device_id ?? '');
+      }
+    }
+    if (devResp.ok) {
+      const devData = await devResp.json();
+      setDevices(devData.devices ?? []);
+    }
+    if (geoResp.ok) {
+      const geoData = await geoResp.json();
+      setGeofences(geoData.geofences ?? []);
+    }
+    if (alertResp.ok) {
+      const alertData = await alertResp.json();
+      const initialAlerts: AlertItem[] = alertData.alerts ?? [];
+      setAlerts(initialAlerts);
+      initialAlerts.forEach((a) => seenToastIdsRef.current.add(a.alert_id));
+    }
+    if (diagResp.ok) {
+      setDiagnostics(await diagResp.json());
+    }
   }, []);
 
   const loadDeviceHistory = useCallback(async (devId: string) => {
+    setSelectedHistory([]);
+    setBackendForecast(null);
+    if (!devId) return;
     const res = await fetch(`/api/v1/telemetry/${encodeURIComponent(devId)}/latest`);
-    if (!res.ok) return;
+    if (!res.ok) {
+      setSelectedHistory([]);
+      setBackendForecast(null);
+      return;
+    }
     const data = await res.json();
     setSelectedHistory(data.history ?? []);
+    setBackendForecast(data.forecast ?? null);
   }, []);
 
   useEffect(() => {
@@ -313,6 +363,9 @@ export default function App() {
                 return [...prev.slice(-59), pkt];
               });
             }
+            if (tick.selected_forecast) {
+              setBackendForecast(tick.selected_forecast);
+            }
           } else if (msg.type === 'ALERT_NEW' && msg.alert) {
             const incoming = msg.alert;
             setAlerts((prev) => {
@@ -406,8 +459,19 @@ export default function App() {
             : 'Authentication failed';
         throw new Error(msg);
       }
+      setLoginUsername('');
+      setRegisterEmail('');
       setLoginPassword('');
       setConfirmPassword('');
+      setShowPassword(false);
+      setShowConfirmPassword(false);
+      if (body?.username) {
+        setCurrentUser({
+          username: String(body.username),
+          email: body.email ? String(body.email) : undefined,
+          role: String(body.role || 'operator'),
+        });
+      }
       setAuthenticated(true);
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : 'Authentication failed');
@@ -420,6 +484,7 @@ export default function App() {
     await fetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
     wsRef.current?.close();
     setAuthenticated(false);
+    setCurrentUser(null);
     setOverview(null);
     setDevices([]);
     setAlerts([]);
@@ -444,7 +509,9 @@ export default function App() {
     if (!res.ok) {
       const msg = typeof body.detail === 'string'
         ? body.detail
-        : body.error || 'Failed to register hardware';
+        : Array.isArray(body.detail) && body.detail[0]?.msg
+          ? String(body.detail[0].msg)
+          : body.error || 'Failed to register hardware';
       throw new Error(msg);
     }
     if (body.overview) setOverview(body.overview);
@@ -581,14 +648,19 @@ export default function App() {
       setAlerts((prev) =>
         prev.map((a) => (a.alert_id === updated.alert_id ? updated : a))
       );
-      const ovRes = await fetch('/api/v1/fleet/overview').then((r) => r.json());
-      setOverview(ovRes);
+      const ovResp = await fetch('/api/v1/fleet/overview');
+      if (ovResp.ok) {
+        setOverview(await ovResp.json());
+      }
     }
   };
 
   const handleRefreshGeofences = async () => {
-    const res = await fetch('/api/v1/geofences').then((r) => r.json());
-    setGeofences(res.geofences ?? []);
+    const resp = await fetch('/api/v1/geofences');
+    if (resp.ok) {
+      const res = await resp.json();
+      setGeofences(res.geofences ?? []);
+    }
   };
 
   const handleRunBenchmark = async () => {
@@ -661,12 +733,16 @@ export default function App() {
         recorded_at_ms: h.recorded_at_ms,
         cargo_temp_c: Number(h.cargo_temp_c),
       }));
-    return computeClientForecast(
+    const computed = computeClientForecast(
       samples,
       selectedDevice?.target_min_c ?? 2,
       selectedDevice?.target_max_c ?? 8
     );
-  }, [overview, selectedDeviceId, selectedHistory, selectedDevice]);
+    if (backendForecast && selectedHistory.length <= 12) {
+      return backendForecast;
+    }
+    return computed;
+  }, [overview, selectedDeviceId, selectedHistory, selectedDevice, backendForecast]);
 
   const mapsConfigValue = useMemo(
     () => ({ googleMapsApiKey, quotaExceeded, authFailed }),
@@ -724,6 +800,12 @@ export default function App() {
                 onClick={() => {
                   setAuthTab('login');
                   setLoginError(null);
+                  setLoginUsername('');
+                  setRegisterEmail('');
+                  setLoginPassword('');
+                  setConfirmPassword('');
+                  setShowPassword(false);
+                  setShowConfirmPassword(false);
                 }}
                 className={`rounded-md py-1.5 transition-colors cursor-pointer ${
                   authTab === 'login'
@@ -738,6 +820,12 @@ export default function App() {
                 onClick={() => {
                   setAuthTab('register');
                   setLoginError(null);
+                  setLoginUsername('');
+                  setRegisterEmail('');
+                  setLoginPassword('');
+                  setConfirmPassword('');
+                  setShowPassword(false);
+                  setShowConfirmPassword(false);
                 }}
                 className={`rounded-md py-1.5 transition-colors cursor-pointer ${
                   authTab === 'register'
@@ -755,22 +843,35 @@ export default function App() {
                   {loginError}
                 </div>
               )}
-              <div>
-                <label className="mb-1.5 block font-semibold text-slate-700">
-                  {authTab === 'register' ? 'Username' : 'Username or Email'}
-                </label>
-                <input
-                  type="text"
-                  required
-                  minLength={authTab === 'register' ? 3 : 1}
-                  autoComplete="username"
-                  placeholder={authTab === 'register' ? 'Choose a username (3+ chars)' : 'Enter username or email'}
-                  value={loginUsername}
-                  onChange={(e) => setLoginUsername(e.target.value)}
-                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
-                />
-              </div>
-              {authTab === 'register' && (
+              {authTab === 'register' ? (
+                <>
+                  <div>
+                    <label className="mb-1.5 block font-semibold text-slate-700">Username</label>
+                    <input
+                      type="text"
+                      required
+                      minLength={3}
+                      autoComplete="username"
+                      placeholder="Choose a username (3+ chars)"
+                      value={loginUsername}
+                      onChange={(e) => setLoginUsername(e.target.value)}
+                      className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block font-semibold text-slate-700">Email</label>
+                    <input
+                      type="email"
+                      required
+                      autoComplete="email"
+                      placeholder="you@company.com"
+                      value={registerEmail}
+                      onChange={(e) => setRegisterEmail(e.target.value)}
+                      className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
+                    />
+                  </div>
+                </>
+              ) : (
                 <div>
                   <label className="mb-1.5 block font-semibold text-slate-700">Email</label>
                   <input
@@ -778,39 +879,59 @@ export default function App() {
                     required
                     autoComplete="email"
                     placeholder="you@company.com"
-                    value={registerEmail}
-                    onChange={(e) => setRegisterEmail(e.target.value)}
+                    value={loginUsername}
+                    onChange={(e) => setLoginUsername(e.target.value)}
                     className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
                   />
                 </div>
               )}
               <div>
                 <label className="mb-1.5 block font-semibold text-slate-700">Password</label>
-                <input
-                  type="password"
-                  required
-                  minLength={authTab === 'register' ? 8 : 1}
-                  autoComplete={authTab === 'register' ? 'new-password' : 'current-password'}
-                  placeholder={authTab === 'register' ? 'Min 8 chars, A-Z, a-z, 0-9' : 'Enter password'}
-                  value={loginPassword}
-                  onChange={(e) => setLoginPassword(e.target.value)}
-                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
-                />
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={authTab === 'register' ? 8 : 1}
+                    autoComplete={authTab === 'register' ? 'new-password' : 'current-password'}
+                    placeholder={authTab === 'register' ? 'Min 8 chars, A-Z, a-z, 0-9' : 'Enter password'}
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    className="h-10 w-full rounded-lg border border-slate-300 bg-white pl-3 pr-10 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    {showPassword ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
               {authTab === 'register' && (
                 <>
                   <div>
                     <label className="mb-1.5 block font-semibold text-slate-700">Confirm Password</label>
-                    <input
-                      type="password"
-                      required
-                      minLength={8}
-                      autoComplete="new-password"
-                      placeholder="Re-enter password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
-                    />
+                    <div className="relative">
+                      <input
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        required
+                        minLength={8}
+                        autoComplete="new-password"
+                        placeholder="Re-enter password"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        className="h-10 w-full rounded-lg border border-slate-300 bg-white pl-3 pr-10 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((v) => !v)}
+                        aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                        className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        {showConfirmPassword ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+                      </button>
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-50 border border-slate-200 p-2.5 text-[11px]">
                     <span className={loginPassword.length >= 8 ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
@@ -870,6 +991,7 @@ export default function App() {
             activeAlertCount={overview?.kpis.active_alerts ?? 0}
             onOpenAlertsDrawer={() => setDrawerOpen(true)}
             onLogout={() => setLogoutConfirmOpen(true)}
+            currentUser={currentUser}
           />
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 px-6 py-6">
@@ -1011,10 +1133,10 @@ export default function App() {
         >
           <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
             <h3 className="font-display text-base font-bold text-slate-900">
-              Sign Out of ColdChain CMS?
+              Sign Out?
             </h3>
             <p className="mt-1.5 text-xs text-slate-600">
-              You are currently signed in as <span className="font-semibold text-slate-900">Admin</span>. Signing out will lock live telemetry and fleet controls until you sign in again.
+              Are you sure you want to sign out of your account?
             </p>
             <div className="mt-5 flex items-center justify-end gap-2">
               <button

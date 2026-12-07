@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { HelpCircle, LogOut, Menu, Terminal, User } from 'lucide-react';
 import type { ModuleId } from '../shared/types';
 
 interface TopNavbarProps {
@@ -7,6 +8,11 @@ interface TopNavbarProps {
   activeAlertCount: number;
   onOpenAlertsDrawer: () => void;
   onLogout?: () => void;
+  currentUser?: {
+    username: string;
+    email?: string;
+    role: string;
+  } | null;
 }
 
 const NAV_ITEMS: Array<{ id: ModuleId; label: string }> = [
@@ -23,9 +29,35 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   activeAlertCount,
   onOpenAlertsDrawer,
   onLogout,
+  currentUser,
 }) => {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
+
+  const userInitial = (currentUser?.email || currentUser?.username || 'A')
+    .trim()
+    .charAt(0)
+    .toUpperCase();
   return (
-    <header className="sticky top-0 z-40 border-b border-sky-400/20 bg-[#07182f]/95 text-slate-100 shadow-lg">
+    <header className="sticky top-0 z-50 border-b border-sky-400/20 bg-[#07182f]/95 text-slate-100 shadow-lg">
       <div className="mx-auto flex h-14 md:h-16 max-w-[1440px] items-center justify-between gap-4 md:gap-8 px-4 sm:px-6">
         {/* Zone 1: Single-line Brand Wordmark */}
         <button
@@ -75,15 +107,94 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
           >
             {activeAlertCount > 0 ? `Alerts (${activeAlertCount})` : 'Alerts'}
           </button>
-          {onLogout && (
+          <div ref={menuRef} className="relative">
             <button
               type="button"
-              onClick={onLogout}
-              className="rounded-lg border border-sky-400/30 bg-white/5 px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-white/15 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => setMenuOpen((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-label="Open user and console menu"
+              className="inline-flex items-center gap-2 rounded-lg border border-sky-400/30 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:bg-white/15 cursor-pointer"
             >
-              Sign Out
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-sky-500/25 font-mono text-[11px] font-bold text-sky-300">
+                {userInitial}
+              </span>
+              <Menu className="h-4 w-4 text-slate-200" />
             </button>
-          )}
+
+            {menuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 mt-2 w-64 rounded-xl border border-slate-200 bg-white p-2 text-slate-800 shadow-2xl z-50"
+              >
+                <div className="rounded-lg bg-slate-50 px-3 py-2.5 border border-slate-200/80">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <User className="h-4 w-4 text-sky-600 shrink-0" />
+                      <span className="truncate font-semibold text-xs text-slate-900">
+                        {currentUser?.username || 'Operator'}
+                      </span>
+                    </div>
+                    <span className="rounded bg-sky-100 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-sky-800 shrink-0">
+                      {currentUser?.role || 'operator'}
+                    </span>
+                  </div>
+                  {currentUser?.email && (
+                    <div className="mt-1 truncate font-mono text-[11px] text-slate-500">
+                      {currentUser.email}
+                    </div>
+                  )}
+                </div>
+
+                <div className="my-1.5 space-y-0.5 text-xs">
+                  <a
+                    href="/logs"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    role="menuitem"
+                    onClick={() => setMenuOpen(false)}
+                    className="flex items-center gap-2.5 rounded-lg px-3 py-2 font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+                  >
+                    <Terminal className="h-4 w-4 text-emerald-600" />
+                    <div>
+                      <div>Hardware Console</div>
+                      <div className="text-[10px] text-slate-400">Live packets &amp; ingestion logs</div>
+                    </div>
+                  </a>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onSelectModule('help');
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+                  >
+                    <HelpCircle className="h-4 w-4 text-sky-600" />
+                    <span>Help &amp; Hardware Docs</span>
+                  </button>
+                </div>
+
+                {onLogout && (
+                  <div className="border-t border-slate-200 pt-1.5">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onLogout();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                    >
+                      <LogOut className="h-4 w-4" />
+                      <span>Sign Out</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

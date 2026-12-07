@@ -474,9 +474,9 @@ const MapOverlaysController: React.FC<MapOverlaysControllerProps> = ({
         new google.maps.Polyline({
           map,
           path: allPath,
-          strokeColor: '#94a3b8',
-          strokeOpacity: 0.75,
-          strokeWeight: 4,
+          strokeColor: '#1e3a8a',
+          strokeOpacity: 0.92,
+          strokeWeight: 4.5,
         })
       );
 

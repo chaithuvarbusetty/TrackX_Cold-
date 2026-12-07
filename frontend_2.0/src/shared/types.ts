@@ -63,6 +63,9 @@ export interface TemperatureForecast {
   excursion_risk_pct: number;
   risk_level: 'LOW' | 'MODERATE' | 'HIGH';
   baseline_ready: boolean;
+  minutes_to_breach?: number | null;
+  root_cause?: string;
+  contributing_factors?: string[];
   recommendation: string;
 }
 
@@ -272,6 +275,7 @@ export interface WsTelemetryMessage {
   tick?: {
     updates: FleetTableRow[];
     selected_packet?: TelemetryPoint;
+    selected_forecast?: TemperatureForecast;
     trend_latest?: TempTrendPoint;
     kpis: FleetOverviewPayload['kpis'];
     fleet_health: FleetOverviewPayload['fleet_health'];

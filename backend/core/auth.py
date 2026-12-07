@@ -95,11 +95,15 @@ def verify_session_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
 
 
 def authenticate_user(username: str, password: str) -> Optional[Dict[str, str]]:
-    """Validates login credentials against ADMIN_USERNAME/.env or the users database table."""
+    """Validates login credentials against ADMIN_USERNAME/ADMIN_EMAIL/.env or the users database table."""
     uname = username.strip()
     expected_user = os.environ.get("ADMIN_USERNAME", "admin").strip()
+    expected_email = os.environ.get("ADMIN_EMAIL", "").strip().lower()
     stored_hash = os.environ.get("ADMIN_PASSWORD_HASH", "").strip()
-    if stored_hash and hmac.compare_digest(uname, expected_user):
+    matches_admin = hmac.compare_digest(uname, expected_user) or (
+        bool(expected_email) and hmac.compare_digest(uname.lower(), expected_email)
+    )
+    if stored_hash and matches_admin:
         if verify_password(password, stored_hash):
             return {"username": expected_user, "role": "admin"}
         return None
@@ -109,3 +113,22 @@ def authenticate_user(username: str, password: str) -> Optional[Dict[str, str]]:
     if db_user and verify_password(password, str(db_user["password_hash"])):
         return {"username": str(db_user["username"]), "role": str(db_user.get("role") or "operator")}
     return None
+
+
+def get_request_user(request: Any) -> Optional[Dict[str, str]]:
+    """Extracts the authenticated user {username, role} from a FastAPI Request cookie."""
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    payload = verify_session_token(token)
+    if not payload:
+        return None
+    return {
+        "username": str(payload.get("sub") or "admin"),
+        "role": str(payload.get("role") or "operator"),
+    }
+
+
+def scope_owner(user: Optional[Dict[str, str]]) -> Optional[str]:
+    """Returns None for admins (see all devices) or the username for non-admin operators."""
+    if not user or user.get("role") == "admin":
+        return None
+    return user.get("username")

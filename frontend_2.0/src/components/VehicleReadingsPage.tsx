@@ -31,6 +31,7 @@ import {
 } from './CargoShell';
 import { LiveOscilloscopeChart, MiniSparkline } from './RealtimeCharts';
 import { Viewport3D } from './LazyViewport3D';
+import { EditDeviceModal, RegisterDeviceModal } from './DeviceModals';
 
 interface VehicleReadingsPageProps {
   fleetRows: FleetTableRow[];
@@ -104,14 +105,25 @@ export const VehicleReadingsPage: React.FC<VehicleReadingsPageProps> = ({
 
   // Register device modal state
   const [modalOpen, setModalOpen] = useState(false);
-  const [newId, setNewId] = useState('GW-009');
-  const [newImei, setNewImei] = useState('860738070479901');
-  const [newName, setNewName] = useState('BioCarrier TS-09-UX-5510');
-  const [newCargo, setNewCargo] = useState('mRNA Vaccines (2-8°C)');
-  const [newMin, setNewMin] = useState('2.0');
-  const [newMax, setNewMax] = useState('8.0');
+  const [newId, setNewId] = useState('');
+  const [newImei, setNewImei] = useState('');
+  const [newName, setNewName] = useState('');
+  const [newCargo, setNewCargo] = useState('');
+  const [newMin, setNewMin] = useState('');
+  const [newMax, setNewMax] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const openRegisterModal = () => {
+    setNewId('');
+    setNewImei('');
+    setNewName('');
+    setNewCargo('');
+    setNewMin('');
+    setNewMax('');
+    setFormError(null);
+    setModalOpen(true);
+  };
 
   // Edit / Delete vehicle modal state
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -240,9 +252,13 @@ export const VehicleReadingsPage: React.FC<VehicleReadingsPageProps> = ({
   }, [detailOpen, selectedDeviceId, preset, fetchWindowData]);
 
   const activeRecords = useMemo(() => {
-    const src = preset === 'live' ? liveHistory : queriedHistory ?? [];
+    if (preset === 'live') {
+      const cutoff = nowMs - 15 * 60 * 1000;
+      return [...liveHistory.filter((p) => p.recorded_at_ms >= cutoff)].reverse();
+    }
+    const src = queriedHistory ?? [];
     return [...src].reverse();
-  }, [preset, liveHistory, queriedHistory]);
+  }, [preset, liveHistory, queriedHistory, nowMs]);
 
   const pageSize = 15;
   const totalPages = Math.max(1, Math.ceil(activeRecords.length / pageSize));
@@ -254,6 +270,7 @@ export const VehicleReadingsPage: React.FC<VehicleReadingsPageProps> = ({
 
   const activeRangeMs = useMemo(() => {
     const now = Date.now();
+    if (preset === 'live') return { fromMs: now - 15 * 60 * 1000, toMs: undefined };
     if (preset === '1h') return { fromMs: now - 3600 * 1000, toMs: undefined };
     if (preset === '6h') return { fromMs: now - 6 * 3600 * 1000, toMs: undefined };
     if (preset === '24h') return { fromMs: now - 24 * 3600 * 1000, toMs: undefined };
@@ -287,10 +304,15 @@ export const VehicleReadingsPage: React.FC<VehicleReadingsPageProps> = ({
         cargo_type: newCargo.trim(),
         target_min_c: Number(newMin),
         target_max_c: Number(newMax),
-        sampling_interval_sec: 2,
+        sampling_interval_sec: 20,
       });
       setModalOpen(false);
-      setNewId(`GW-0${fleetRows.length + 2}`);
+      setNewId('');
+      setNewImei('');
+      setNewName('');
+      setNewCargo('');
+      setNewMin('');
+      setNewMax('');
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to register hardware');
     } finally {
@@ -308,14 +330,20 @@ export const VehicleReadingsPage: React.FC<VehicleReadingsPageProps> = ({
     const temp =
       rawTemp !== null && rawTemp !== undefined && !isNaN(Number(rawTemp))
         ? Number(rawTemp)
-        : 29.0;
+        : null;
     const minT = selectedRow.target_min_c ?? 2.0;
     const maxT = selectedRow.target_max_c ?? 8.0;
     const tempBand =
-      temp > maxT ? 'above_critical' : temp < minT ? 'below_critical' : 'optimal';
+      temp === null
+        ? 'optimal'
+        : temp > maxT
+          ? 'above_critical'
+          : temp < minT
+            ? 'below_critical'
+            : 'optimal';
     const isAlert =
       selectedRow.status === 'EXCURSION' ||
-      temp > maxT ||
+      (temp !== null && (temp > maxT || temp < minT)) ||
       selectedRow.security === 'OPEN';
     return {
       callsign: selectedRow.device_id,
@@ -375,7 +403,7 @@ export const VehicleReadingsPage: React.FC<VehicleReadingsPageProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setModalOpen(true)}
+                  onClick={openRegisterModal}
                   className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Plus className="h-4 w-4" /> Register Device
@@ -425,6 +453,18 @@ export const VehicleReadingsPage: React.FC<VehicleReadingsPageProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
+                {filteredFleet.length === 0 && (
+                  <tr>
+                    <td colSpan={9} className="py-10 text-center">
+                      <p className="text-sm font-semibold text-slate-700">No devices are found</p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {fleetRows.length === 0
+                          ? 'Click "Register Device" above to provision your first cold-chain tracker.'
+                          : 'Try clearing your search filter.'}
+                      </p>
+                    </td>
+                  </tr>
+                )}
                 {filteredFleet.map((row) => {
                   const flowEval = evaluateVehicleThermalFlow(row);
                   const stage = flowEval.stage;
@@ -553,7 +593,6 @@ export const VehicleReadingsPage: React.FC<VehicleReadingsPageProps> = ({
                         <div className="flex items-center justify-end gap-2">
                           <div>
                             <div>{formatRelativeAge(row.last_seen_ms, nowMs)}</div>
-                            <div className="text-slate-400">SEQ #{row.seq}</div>
                           </div>
                           {onUpdateDevice && (
                             <button
@@ -991,263 +1030,50 @@ export const VehicleReadingsPage: React.FC<VehicleReadingsPageProps> = ({
       )}
 
       {/* Register Hardware Modal */}
-      {modalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Register Gateway Device"
-        >
-          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h3 className="font-display text-base font-bold text-slate-900">
-                Register Cold-Chain Gateway Device
-              </h3>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                aria-label="Close registration modal"
-                className="text-slate-400 hover:text-slate-900 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmitRegister} className="mt-4 space-y-3 text-xs">
-              {formError && (
-                <div className="rounded-lg border border-rose-300 bg-rose-50 p-2.5 text-rose-700">
-                  {formError}
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-slate-600 font-medium">Gateway ID</label>
-                  <input
-                    required
-                    value={newId}
-                    onChange={(e) => setNewId(e.target.value)}
-                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-slate-600 font-medium">IMEI</label>
-                  <input
-                    required
-                    value={newImei}
-                    onChange={(e) => setNewImei(e.target.value)}
-                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-slate-900"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-slate-600 font-medium">Vehicle Name / Plate</label>
-                <input
-                  required
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-slate-900"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-slate-600 font-medium">Cargo Classification</label>
-                <input
-                  required
-                  value={newCargo}
-                  onChange={(e) => setNewCargo(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-slate-900"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-slate-600 font-medium">Min Temp (°C)</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={newMin}
-                    onChange={(e) => setNewMin(e.target.value)}
-                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-slate-600 font-medium">Max Temp (°C)</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={newMax}
-                    onChange={(e) => setNewMax(e.target.value)}
-                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-slate-900"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="rounded-lg border border-slate-200 px-3.5 py-2 font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
-                >
-                  {submitting ? 'Provisioning...' : 'Provision Unit'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <RegisterDeviceModal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        onSubmit={handleSubmitRegister}
+        submitting={submitting}
+        formError={formError}
+        newId={newId}
+        setNewId={setNewId}
+        newImei={newImei}
+        setNewImei={setNewImei}
+        newName={newName}
+        setNewName={setNewName}
+        newCargo={newCargo}
+        setNewCargo={setNewCargo}
+        newMin={newMin}
+        setNewMin={setNewMin}
+        newMax={newMax}
+        setNewMax={setNewMax}
+      />
 
       {/* Edit / Delete Vehicle Modal */}
-      {editModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Edit ${editTargetId} Configuration`}
-        >
-          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <div>
-                <h3 className="font-display text-base font-bold text-slate-900">
-                  Edit Vehicle Configuration
-                </h3>
-                <p className="text-[11px] font-mono text-blue-700">Target Callsign: {editTargetId}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditModalOpen(false)}
-                aria-label="Close edit modal"
-                className="text-slate-400 hover:text-slate-900 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmitEdit} className="mt-4 space-y-3 text-xs">
-              {editError && (
-                <div className="rounded-lg border border-rose-300 bg-rose-50 p-2.5 text-rose-700">
-                  {editError}
-                </div>
-              )}
-
-              <div>
-                <label className="mb-1 block text-slate-600 font-medium">Vehicle Name / Carrier Plate</label>
-                <input
-                  required
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-slate-900"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-slate-600 font-medium">Cargo Classification</label>
-                <input
-                  required
-                  value={editCargo}
-                  onChange={(e) => setEditCargo(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-slate-900"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-slate-600 font-medium">Min Temp Threshold (°C)</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    required
-                    value={editMin}
-                    onChange={(e) => setEditMin(e.target.value)}
-                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-slate-600 font-medium">Max Temp Threshold (°C)</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    required
-                    value={editMax}
-                    onChange={(e) => setEditMax(e.target.value)}
-                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-slate-900"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-slate-600 font-medium">Hardware IMEI Serial</label>
-                <input
-                  required
-                  value={editImei}
-                  onChange={(e) => setEditImei(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-slate-900"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
-                {onDeleteDevice ? (
-                  confirmDelete ? (
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-semibold text-rose-700">Delete vehicle?</span>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(editTargetId)}
-                        disabled={isDeleting}
-                        className="rounded-md bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer disabled:opacity-50"
-                      >
-                        {isDeleting ? 'Deleting...' : 'Yes, Delete'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDelete(false)}
-                        className="rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDelete(true)}
-                      className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 hover:text-rose-700 cursor-pointer transition-colors"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" /> Delete Vehicle
-                    </button>
-                  )
-                ) : (
-                  <div />
-                )}
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setEditModalOpen(false)}
-                    className="rounded-lg border border-slate-200 px-3.5 py-2 font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={editSubmitting}
-                    className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
-                  >
-                    {editSubmitting ? 'Saving...' : 'Save Changes'}
-                  </button>
-                </div>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <EditDeviceModal
+        open={editModalOpen}
+        targetId={editTargetId}
+        onClose={() => setEditModalOpen(false)}
+        onSubmit={handleSubmitEdit}
+        submitting={editSubmitting}
+        editError={editError}
+        editName={editName}
+        setEditName={setEditName}
+        editCargo={editCargo}
+        setEditCargo={setEditCargo}
+        editMin={editMin}
+        setEditMin={setEditMin}
+        editMax={editMax}
+        setEditMax={setEditMax}
+        editImei={editImei}
+        setEditImei={setEditImei}
+        canDelete={Boolean(onDeleteDevice)}
+        confirmDelete={confirmDelete}
+        setConfirmDelete={setConfirmDelete}
+        isDeleting={isDeleting}
+        onDelete={handleDelete}
+      />
     </div>
   );
 };

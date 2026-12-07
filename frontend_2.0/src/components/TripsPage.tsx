@@ -21,6 +21,7 @@ import type {
 } from '../shared/types';
 import { LiveFleetMap } from './LiveFleetMap';
 import { Viewport3D } from './LazyViewport3D';
+import { GeofencePanel } from './GeofencePanel';
 import {
   CargoHeroBanner,
   SignalStrengthDisplay,
@@ -132,7 +133,10 @@ export const TripsPage: React.FC<TripsPageProps> = ({
     fetch(`/api/v1/trips?${params.toString()}`, {
       headers: { 'ngrok-skip-browser-warning': 'true' },
     })
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((data) => {
         if (cancelled) return;
         const fetchedTrips: TripSummary[] = data.trips || [];
@@ -186,16 +190,23 @@ export const TripsPage: React.FC<TripsPageProps> = ({
     fetch(`/api/v1/trips/details/${encodeURIComponent(selectedTripId)}`, {
       headers: { 'ngrok-skip-browser-warning': 'true' },
     })
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((data: TripDetails) => {
-        if (!cancelled) {
+        if (!cancelled && data && Array.isArray(data.waypoints)) {
           setTripDetails(data);
           const isLive = data.status === 'IN_PROGRESS';
-          setReplayIdx(isLive && data.waypoints && data.waypoints.length > 0 ? data.waypoints.length - 1 : 0);
+          setReplayIdx(isLive && data.waypoints.length > 0 ? data.waypoints.length - 1 : 0);
           setPlaying(false);
+        } else if (!cancelled) {
+          setTripDetails(null);
         }
       })
-      .catch(() => { })
+      .catch(() => {
+        if (!cancelled) setTripDetails(null);
+      })
       .finally(() => {
         if (!cancelled) setLoadingTrip(false);
       });
@@ -478,6 +489,16 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                     </tr>
                   );
                 })}
+                {fleetRows.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center">
+                      <p className="text-sm font-semibold text-slate-700">No devices are found</p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Register a device in Vehicle Monitoring to view trip routes and geofences.
+                      </p>
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -616,38 +637,39 @@ export const TripsPage: React.FC<TripsPageProps> = ({
             </div>
           </div>
 
-          {/* Overall Distance Statistics for Selected Period */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-            <div className="surface-row rounded-lg px-3.5 py-2.5 border border-slate-200/80">
-              <div className="text-[11px] text-slate-500">Overall Distance</div>
-              <div className="mt-0.5 font-mono text-base font-bold text-blue-700 tabular-nums">
-                {deviceTrips.reduce((acc, t) => acc + Number(t.total_distance_km ?? 0), 0).toFixed(1)} km
-              </div>
-            </div>
-            <div className="surface-row rounded-lg px-3.5 py-2.5 border border-slate-200/80">
-              <div className="text-[11px] text-slate-500">Trips Count</div>
-              <div className="mt-0.5 font-mono text-base font-bold text-slate-900 tabular-nums">
-                {deviceTrips.length}
-              </div>
-            </div>
-            <div className="surface-row rounded-lg px-3.5 py-2.5 border border-slate-200/80">
-              <div className="text-[11px] text-slate-500">Total Duration</div>
-              <div className="mt-0.5 font-mono text-base font-bold text-slate-900 tabular-nums">
-                {deviceTrips.reduce((acc, t) => acc + Number(t.duration_minutes ?? 0), 0)} mins
-              </div>
-            </div>
-            <div className="surface-row rounded-lg px-3.5 py-2.5 border border-slate-200/80">
-              <div className="text-[11px] text-slate-500">Period Avg Speed</div>
-              <div className="mt-0.5 font-mono text-base font-bold text-slate-900 tabular-nums">
-                {deviceTrips.length > 0
-                  ? (deviceTrips.reduce((acc, t) => acc + Number(t.avg_speed_kmh ?? 0), 0) / deviceTrips.length).toFixed(1)
-                  : '0.0'} km/h
-              </div>
+          {/* Period Totals Summary Strip (Inline, compact) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2 text-xs">
+            <span className="font-semibold text-slate-600">Period Totals</span>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono tabular-nums">
+              <span>
+                <span className="text-slate-500">Distance: </span>
+                <strong className="text-blue-700">
+                  {deviceTrips.reduce((acc, t) => acc + Number(t.total_distance_km ?? 0), 0).toFixed(1)} km
+                </strong>
+              </span>
+              <span>
+                <span className="text-slate-500">Trips: </span>
+                <strong className="text-slate-900">{deviceTrips.length}</strong>
+              </span>
+              <span>
+                <span className="text-slate-500">Duration: </span>
+                <strong className="text-slate-900">
+                  {deviceTrips.reduce((acc, t) => acc + Number(t.duration_minutes ?? 0), 0)} mins
+                </strong>
+              </span>
+              <span>
+                <span className="text-slate-500">Avg Speed: </span>
+                <strong className="text-slate-900">
+                  {deviceTrips.length > 0
+                    ? (deviceTrips.reduce((acc, t) => acc + Number(t.avg_speed_kmh ?? 0), 0) / deviceTrips.length).toFixed(1)
+                    : '0.0'} km/h
+                </strong>
+              </span>
             </div>
           </div>
 
-          {/* Trip Cards Strip (Replaced redundant dropdown) */}
-          <div className="space-y-2.5">
+          {/* Trip Cards Horizontal Strip */}
+          <div>
             {loadingDeviceTrips ? (
               <div className="text-xs text-slate-500 font-medium animate-pulse py-2">
                 Loading trips...
@@ -657,11 +679,13 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                 No trip records found for this date range.
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              <div className="flex gap-2.5 overflow-x-auto pb-1.5">
                 {deviceTrips.map((t, idx) => {
                   const isSel = t.trip_id === selectedTripId;
                   const isDone = t.status === 'COMPLETED';
                   const isLive = t.status === 'IN_PROGRESS';
+                  const distKm = Number(t.total_distance_km ?? 0);
+                  const isMicroIdle = isDone && distKm < 0.2;
                   return (
                     <div
                       key={t.trip_id}
@@ -669,32 +693,32 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                         setPlaying(false);
                         setSelectedTripId(t.trip_id);
                       }}
-                      className={`surface-row rounded-xl p-3 text-xs cursor-pointer transition-all border ${isSel
+                      className={`surface-row min-w-[235px] max-w-[260px] shrink-0 rounded-xl p-2.5 text-xs cursor-pointer transition-all border ${isSel
                         ? 'border-blue-600 bg-blue-50/70 shadow-xs ring-1 ring-blue-600'
                         : 'border-slate-200 hover:border-blue-300 hover:bg-slate-50'
                         }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono font-bold text-blue-700">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-blue-700 truncate">
                           Leg {idx + 1} · {t.trip_id}
                         </span>
                         <span
-                          className={`rounded px-2 py-0.5 text-[10px] font-bold ${isDone
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold shrink-0 ${isDone
                             ? 'bg-slate-100 text-slate-700 border border-slate-300'
                             : isLive
                               ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 animate-pulse'
                               : 'bg-amber-100 text-amber-800'
                             }`}
                         >
-                          {isDone ? 'COMPLETED' : isLive ? '● LIVE' : t.status}
+                          {isDone ? (isMicroIdle ? 'IDLE' : 'COMPLETED') : isLive ? '● LIVE' : t.status}
                         </span>
                       </div>
-                      <div className="mt-1 font-semibold text-slate-900 truncate">
+                      <div className="mt-1 font-semibold text-slate-900 truncate" title={`${t.origin} → ${t.destination}`}>
                         {t.origin} → {t.destination}
                       </div>
-                      <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono text-slate-500">
+                      <div className="mt-1 flex items-center justify-between text-[11px] font-mono text-slate-500">
                         <span>{formatTripTime(t.start_time)} – {formatTripTime(t.end_time)}</span>
-                        <span>{t.total_distance_km ? `${Number(t.total_distance_km).toFixed(1)} km` : '0.0 km'} · {t.duration_minutes ? `${t.duration_minutes}m` : '0m'}</span>
+                        <span>{distKm.toFixed(1)} km · {t.duration_minutes ? `${t.duration_minutes}m` : '0m'}</span>
                       </div>
                     </div>
                   );
@@ -703,8 +727,8 @@ export const TripsPage: React.FC<TripsPageProps> = ({
             )}
           </div>
 
-          {/* Trip Telemetry & Manifest Reading Summary Strip */}
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-5 text-xs">
+          {/* Selected Trip KPI Strip (4 clean cards) */}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
             <div className="surface-row rounded-lg p-3">
               <div className="text-slate-500">
                 {selectedTrip && selectedTrip.status === 'COMPLETED' ? 'Trip Temperature' : 'Live Temperature'}
@@ -768,13 +792,6 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                 </span>
               </div>
             </div>
-
-            <div className="surface-row rounded-lg p-3">
-              <div className="text-slate-500">Location</div>
-              <div className="mt-1 font-mono text-sm font-bold text-slate-900 truncate" title={selectedTrip ? selectedTrip.destination : selectedVehicle.address}>
-                {selectedTrip ? selectedTrip.destination : selectedVehicle.address}
-              </div>
-            </div>
           </div>
 
           {loadingTrip && (
@@ -804,8 +821,11 @@ export const TripsPage: React.FC<TripsPageProps> = ({
             <div className="space-y-4">
               {/* Trip Replay Visualization Mode Toggle */}
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="text-xs font-semibold text-slate-700">
-                  Journey Route &amp; 3D Twin Synchronized Replay
+                <div className="text-xs text-slate-700">
+                  <span className="font-semibold">Journey Route &amp; 3D Twin Synchronized Replay</span>
+                  <span className="ml-2 font-mono text-[11px] text-slate-500">
+                    · {selectedTrip ? selectedTrip.destination : selectedVehicle.address}
+                  </span>
                 </div>
                 <div
                   role="group"
@@ -980,92 +1000,23 @@ export const TripsPage: React.FC<TripsPageProps> = ({
           )}
 
           {!loadingTrip && tripDetails && subtab === 'geofences' && (
-            <div className="space-y-4">
-              <form
-                onSubmit={handleCreateGeofence}
-                className="surface-row grid grid-cols-1 gap-3 rounded-lg p-4 text-xs sm:grid-cols-5"
-              >
-                <input
-                  required
-                  value={gfName}
-                  onChange={(e) => setGfName(e.target.value)}
-                  placeholder="Zone Name"
-                  className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-slate-900 sm:col-span-2"
-                />
-                <input
-                  required
-                  value={gfLat}
-                  onChange={(e) => setGfLat(e.target.value)}
-                  placeholder="Lat"
-                  className="h-9 rounded-lg border border-slate-200 bg-white px-3 font-mono text-slate-900"
-                />
-                <input
-                  required
-                  value={gfLng}
-                  onChange={(e) => setGfLng(e.target.value)}
-                  placeholder="Lng"
-                  className="h-9 rounded-lg border border-slate-200 bg-white px-3 font-mono text-slate-900"
-                />
-                <button
-                  type="submit"
-                  disabled={creatingGf}
-                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 font-semibold text-white hover:bg-blue-700 cursor-pointer"
-                >
-                  <Plus className="h-3.5 w-3.5" /> Add Zone
-                </button>
-                <div className="sm:col-span-5 flex flex-wrap items-center gap-4 text-slate-600">
-                  <label htmlFor="gf-device-select" className="font-medium">Device Scope:</label>
-                  <select
-                    id="gf-device-select"
-                    value={gfDevice}
-                    onChange={(e) => setGfDevice(e.target.value)}
-                    className="h-8 rounded border border-slate-200 bg-white px-2.5 font-mono text-xs text-slate-900 cursor-pointer"
-                  >
-                    <option value="ALL">ALL Vehicles</option>
-                    {fleetRows.map((r) => (
-                      <option key={r.device_id} value={r.device_id}>
-                        {r.device_id} · {r.vehicle_name}
-                      </option>
-                    ))}
-                  </select>
-                  <span>Radius (m):</span>
-                  <input
-                    type="number"
-                    value={gfRadius}
-                    onChange={(e) => setGfRadius(e.target.value)}
-                    className="h-8 w-24 rounded border border-slate-200 bg-white px-2 font-mono text-slate-900"
-                  />
-                </div>
-              </form>
-
-              <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
-                {geofences.map((gf) => (
-                  <div
-                    key={gf.id}
-                    className="flex items-center justify-between px-4 py-3 text-xs"
-                  >
-                    <div className="flex items-center gap-3">
-                      <Shield className="h-4 w-4 text-blue-600" />
-                      <div>
-                        <div className="font-medium text-slate-900">{gf.name}</div>
-                        <div className="font-mono text-[11px] text-slate-500">
-                          {gf.geometry.type} · Scope: {gf.device_id}
-                          {gf.geometry.radius_m ? ` · ${gf.geometry.radius_m}m` : ''}
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteGeofence(gf.id)}
-                      aria-label={`Delete geofence ${gf.name}`}
-                      className="rounded p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <GeofencePanel
+              geofences={geofences}
+              fleetRows={fleetRows}
+              gfName={gfName}
+              setGfName={setGfName}
+              gfDevice={gfDevice}
+              setGfDevice={setGfDevice}
+              gfLat={gfLat}
+              setGfLat={setGfLat}
+              gfLng={gfLng}
+              setGfLng={setGfLng}
+              gfRadius={gfRadius}
+              setGfRadius={setGfRadius}
+              creatingGf={creatingGf}
+              onCreateGeofence={handleCreateGeofence}
+              onDeleteGeofence={handleDeleteGeofence}
+            />
           )}
 
           {!loadingTrip && tripDetails && subtab === 'events' && (
