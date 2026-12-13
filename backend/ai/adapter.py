@@ -136,6 +136,9 @@ def evaluate_history_with_phase2(
         air_quality=air_quality_serialized if isinstance(air_quality_serialized, dict) else None,
         target_min_c=t_min,
         target_max_c=t_max,
+        history=history,
+        shelf_life_days=dev.get("shelf_life_days") if dev else None,
+        cargo_loaded_at_ms=dev.get("cargo_loaded_at_ms") if dev else None,
     )
     f_mode = str(dev.get("fuel_mode") or "DIESEL_LPH") if dev else "DIESEL_LPH"
     f_rate = float(dev["fuel_rate"]) if (dev and dev.get("fuel_rate") is not None) else 2.5

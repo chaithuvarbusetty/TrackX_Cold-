@@ -830,7 +830,7 @@ export const Phase2AiBento: React.FC<Phase2AiBentoProps> = ({ phase2, loading })
                 <Clock className="h-4 w-4 text-emerald-600 shrink-0" />
                 <h3 className="font-display text-sm font-bold text-slate-900">
                   {fefo.cargo_category === 'PHARMA_GDP'
-                    ? 'Dynamic Stability & QA Priority (GDP)'
+                    ? 'Cargo Shelf-Life & Dispatch Priority'
                     : 'Dynamic Remaining Shelf-Life (FEFO)'}
                 </h3>
                 <span className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600">
@@ -852,7 +852,9 @@ export const Phase2AiBento: React.FC<Phase2AiBentoProps> = ({ phase2, loading })
                   {fefo.remaining_days.toFixed(1)}d ({fefo.remaining_hours.toFixed(0)}h)
                 </div>
                 <div className="mt-0.5 text-[11px] text-slate-500">
-                  of {(fefo.nominal_hours / 24).toFixed(0)}d nominal baseline
+                  of {(fefo.nominal_hours / 24).toFixed(0)}d baseline
+                  {fefo.elapsed_hours != null ? ` · Elapsed ${fefo.elapsed_hours.toFixed(1)}h` : ''}
+                  {fefo.q10_aging_factor != null ? ` · Q₁₀ ${fefo.q10_aging_factor.toFixed(2)}×` : ''}
                 </div>
               </div>
 
@@ -881,7 +883,7 @@ export const Phase2AiBento: React.FC<Phase2AiBentoProps> = ({ phase2, loading })
 
               <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
                 <div className="text-[11px] font-medium text-slate-500">
-                  {fefo.cargo_category === 'PHARMA_GDP' ? 'QA Action' : 'FEFO Routing Action'}
+                  {fefo.cargo_category === 'PHARMA_GDP' ? 'Recommended Action' : 'FEFO Routing Action'}
                 </div>
                 <div className="mt-1 font-mono text-sm font-bold text-slate-900">
                   {fefo.fefo_label}

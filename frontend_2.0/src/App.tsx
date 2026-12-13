@@ -493,6 +493,8 @@ export default function App() {
       sampling_interval_sec?: number;
       imei?: string;
       reefer_class?: string;
+      shelf_life_days?: number | null;
+      cargo_loaded_at_ms?: number | null;
     }
   ) => {
     setOverview((prev) => {
@@ -757,7 +759,7 @@ export default function App() {
             <span>
               Google Maps Platform quota reached. If you are the app owner, visit{' '}
               <a
-                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                href="https://console.cloud.google.com/google/maps-apis/quotas"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="underline font-semibold text-amber-950 hover:text-amber-800"

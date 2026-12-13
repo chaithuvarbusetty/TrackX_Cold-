@@ -34,6 +34,8 @@ export interface DeviceRecord {
   fuel_mode?: string;
   fuel_rate?: number;
   tariff_inr?: number;
+  shelf_life_days?: number | null;
+  cargo_loaded_at_ms?: number | null;
 }
 
 export interface TelemetryPoint {
@@ -395,7 +397,10 @@ export interface FefoShelfLife {
   available: boolean;
   cargo_category: 'PHARMA_GDP' | 'PERISHABLE_FOOD';
   profile_label: string;
+  shelf_life_days?: number;
   nominal_hours: number;
+  elapsed_hours?: number;
+  q10_aging_factor?: number;
   remaining_hours: number;
   remaining_days: number;
   remaining_pct: number;

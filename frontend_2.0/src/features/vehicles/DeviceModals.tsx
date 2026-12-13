@@ -204,6 +204,10 @@ export interface EditDeviceModalProps {
   setEditImei: (v: string) => void;
   editReeferClass?: string;
   setEditReeferClass?: (v: string) => void;
+  editShelfLifeDays?: string;
+  setEditShelfLifeDays?: (v: string) => void;
+  resetLoadClock?: boolean;
+  setResetLoadClock?: (v: boolean) => void;
   canDelete: boolean;
   confirmDelete: boolean;
   setConfirmDelete: (v: boolean) => void;
@@ -230,6 +234,10 @@ export const EditDeviceModal: React.FC<EditDeviceModalProps> = ({
   setEditImei,
   editReeferClass = 'HEAVY_TRAILER',
   setEditReeferClass,
+  editShelfLifeDays = '',
+  setEditShelfLifeDays,
+  resetLoadClock = false,
+  setResetLoadClock,
   canDelete,
   confirmDelete,
   setConfirmDelete,
@@ -338,6 +346,36 @@ export const EditDeviceModal: React.FC<EditDeviceModalProps> = ({
                 <option value="HEAVY_TRAILER">Heavy Trailer · Diesel 2.5 L/hr (₹95/L)</option>
                 <option value="ELECTRIC_REEFER">EV / Cold Box · Electric 3.5 kW (₹9.5/kWh)</option>
               </select>
+            </div>
+          )}
+
+          {setEditShelfLifeDays && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+              <div>
+                <label className="mb-1 block text-slate-600 font-medium">
+                  Shelf-Life Baseline (days)
+                </label>
+                <input
+                  type="number"
+                  min="0.5"
+                  step="0.5"
+                  placeholder="Auto by cargo (e.g. 30)"
+                  value={editShelfLifeDays}
+                  onChange={(e) => setEditShelfLifeDays(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-slate-900"
+                />
+              </div>
+              {setResetLoadClock && (
+                <label className="flex h-9 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 cursor-pointer hover:bg-slate-100">
+                  <input
+                    type="checkbox"
+                    checked={resetLoadClock}
+                    onChange={(e) => setResetLoadClock(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded accent-blue-600 cursor-pointer"
+                  />
+                  <span>Reset Load Clock (Now)</span>
+                </label>
+              )}
             </div>
           )}
 

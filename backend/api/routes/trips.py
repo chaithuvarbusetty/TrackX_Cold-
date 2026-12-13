@@ -297,3 +297,201 @@ async def get_analytics_roi(request: Request, days: int = Query(7, ge=1, le=90))
         "docks": docks_out,
         "actions": actions[:6],
     }
+
+
+@trips_router.get("/api/v1/trips/details/{trip_id}/smoothed")
+async def get_smoothed_trip_path(
+    trip_id: str,
+    tolerance_m: float = Query(25.0, ge=5.0, le=200.0),
+):
+    """Returns GPS-smoothed & outlier-cleaned waypoints for a trip."""
+    from ...services.path_optimizer import smooth_trip_waypoints
+
+    details = coldchain_db.get_trip_details(trip_id)
+    if not details:
+        raise HTTPException(status_code=404, detail=f"Trip {trip_id} not found")
+    smoothed = smooth_trip_waypoints(
+        details.get("waypoints") or [],
+        tolerance_m=tolerance_m,
+        snap_roads=True,
+        cache_key=trip_id,
+    )
+    return {
+        "trip_id": trip_id,
+        "tolerance_m": tolerance_m,
+        **smoothed,
+    }
+
+
+@trips_router.post("/api/v1/routes/optimize")
+async def optimize_delivery_route(
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+):
+    """
+    Computes thermally-aware Nearest-Neighbor + 2-Opt multi-stop delivery order.
+    Uses payload origin/stops if provided, or falls back to the selected device + geofences.
+    """
+    from ...services.path_optimizer import optimize_multi_stop_route
+
+    owner = scope_owner(get_request_user(request))
+    device_id = payload.get("device_id")
+
+    origin = payload.get("origin")
+    if not origin:
+        devices = coldchain_db.get_devices(owner_username=owner)
+        target_dev = next((d for d in devices if d["device_id"] == device_id), devices[0] if devices else None)
+        if target_dev and target_dev.get("lat") and target_dev.get("lng"):
+            origin = {
+                "name": target_dev.get("vehicle_name") or target_dev["device_id"],
+                "lat": float(target_dev["lat"]),
+                "lng": float(target_dev["lng"]),
+            }
+        else:
+            origin = {"name": "Hyderabad Cold Hub", "lat": 17.4483, "lng": 78.3915}
+
+    stops = payload.get("stops")
+    if not stops:
+        geofences = coldchain_db.get_geofences(owner_username=owner) if hasattr(coldchain_db, "get_geofences") else []
+        stops = []
+        for idx, gf in enumerate(geofences):
+            if gf.get("center_lat") is not None and gf.get("center_lng") is not None:
+                stops.append({
+                    "id": gf.get("id") or f"GF-{idx+1}",
+                    "name": gf.get("name") or f"Stop {idx+1}",
+                    "lat": float(gf["center_lat"]),
+                    "lng": float(gf["center_lng"]),
+                    "urgency_score": 1.0 if "vaccine" in str(gf.get("name", "")).lower() else 0.0,
+                })
+
+    if len(stops) < 2:
+        # Clean fallback stops around Hyderabad corridor if user has < 2 geofences saved
+        stops = [
+            {"id": "STOP-1", "name": "Kompally Cold Hub", "lat": 17.5376, "lng": 78.4855, "urgency_score": 0.4},
+            {"id": "STOP-2", "name": "Uppal Pharma Depot", "lat": 17.3984, "lng": 78.5583, "urgency_score": 1.2},
+            {"id": "STOP-3", "name": "Shamshabad Airport Cargo", "lat": 17.2403, "lng": 78.4294, "urgency_score": 0.8},
+            {"id": "STOP-4", "name": "Patancheru Dairy Dock", "lat": 17.5326, "lng": 78.2648, "urgency_score": 0.2},
+        ]
+
+    avg_speed = float(payload.get("avg_speed_kmh") or 35.0)
+    cost_per_hr = float(payload.get("cooling_cost_per_hr_inr") or 180.0)
+    return optimize_multi_stop_route(
+        origin=origin,
+        stops=stops,
+        avg_speed_kmh=avg_speed,
+        cooling_cost_per_hr_inr=cost_per_hr,
+    )
+
+
+@trips_router.get("/api/v1/trips/report-pdf")
+async def export_trips_pdf_report(
+    request: Request,
+    device_id: str = Query(...),
+    from_date: Optional[str] = Query(None),
+    to_date: Optional[str] = Query(None),
+):
+    """Generates a downloadable PDF Trip & Fuel Cost Report for a device over [from_date, to_date]."""
+    from fastapi.responses import Response
+    from ...ai.coldchain_metrics import (
+        compute_coldchain_physics_metrics,
+        compute_energy_efficiency_metrics,
+    )
+    from ...services.pdf_report import build_coldchain_trip_pdf
+
+    owner = scope_owner(get_request_user(request))
+    dev = coldchain_db.get_device(device_id)
+    if not dev:
+        raise HTTPException(status_code=404, detail=f"Device {device_id} not found")
+    if owner is not None and dev.get("owner_username") != owner:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    all_trips = coldchain_db.get_trips(device_id=device_id, days=90)
+    filtered = []
+    for t in all_trips:
+        d_str = str(t.get("start_time") or "")[:10]
+        if from_date and d_str and d_str < from_date:
+            continue
+        if to_date and d_str and d_str > to_date:
+            continue
+        filtered.append(t)
+
+    t_min = float(dev.get("target_min_c") or 2.0)
+    t_max = float(dev.get("target_max_c") or 8.0)
+    f_mode = str(dev.get("fuel_mode") or "DIESEL_LPH")
+    f_rate = float(dev.get("fuel_rate") or 2.5)
+    tariff = float(dev.get("tariff_inr") or 95.0)
+    cargo = dev.get("cargo_type")
+
+    hist = coldchain_db.get_device_telemetry_history(device_id, limit=500)
+    if from_date or to_date:
+        hist_filtered = [
+            h for h in hist
+            if (not from_date or str(h.get("timestamp") or "")[:10] >= from_date)
+            and (not to_date or str(h.get("timestamp") or "")[:10] <= to_date)
+        ]
+        if hist_filtered:
+            hist = hist_filtered
+
+    pm = compute_coldchain_physics_metrics(hist, target_min_c=t_min, target_max_c=t_max, cargo_type=cargo)
+    ee = compute_energy_efficiency_metrics(
+        history=hist,
+        physics_metrics=pm,
+        fuel_mode=f_mode,
+        rated_power_kw=f_rate if f_mode == "ELECTRIC_KWH" else 3.5,
+        energy_tariff_inr=tariff if f_mode == "ELECTRIC_KWH" else 9.5,
+        diesel_lph=f_rate if f_mode == "DIESEL_LPH" else 2.5,
+        diesel_price_inr=tariff if f_mode == "DIESEL_LPH" else 95.0,
+    )
+
+    total_dist = sum(float(t.get("total_distance_km") or 0.0) for t in filtered)
+    total_cost = float(ee.get("total_energy_cost_inr") or 0.0)
+    total_waste = float(ee.get("estimated_waste_inr") or 0.0)
+    mkts = [float(t["mkt_temp_c"]) for t in filtered if t.get("mkt_temp_c") is not None]
+    avg_mkt = round(sum(mkts) / len(mkts), 1) if mkts else None
+    valid_temps = [float(h["cargo_temp_c"]) for h in hist if h.get("cargo_temp_c") is not None]
+    in_band_pct = (
+        round(sum(1 for x in valid_temps if t_min <= x <= t_max) / len(valid_temps) * 100.0, 1)
+        if valid_temps
+        else 100.0
+    )
+
+    trip_rows: list[Dict[str, Any]] = []
+    total_dur = sum(max(1.0, float(t.get("duration_minutes") or 1.0)) for t in filtered)
+    for t in filtered:
+        share = max(1.0, float(t.get("duration_minutes") or 1.0)) / max(1.0, total_dur)
+        trip_rows.append({
+            "trip_id": t.get("trip_id"),
+            "date": str(t.get("start_time") or "")[:10] or "--",
+            "route": f"{t.get('origin') or 'Origin'} -> {t.get('destination') or 'Dest'}",
+            "distance_km": float(t.get("total_distance_km") or 0.0),
+            "mkt_temp_c": t.get("mkt_temp_c"),
+            "min_temp_c": t.get("min_temp_c"),
+            "max_temp_c": t.get("max_temp_c"),
+            "halts_count": int(t.get("halts_count") or 0),
+            "fuel_cost_inr": round(total_cost * share, 2),
+            "waste_cost_inr": round(total_waste * share, 2),
+        })
+
+    f_lbl = from_date or (trip_rows[-1]["date"] if trip_rows else "All")
+    t_lbl = to_date or (trip_rows[0]["date"] if trip_rows else "Today")
+    pdf_bytes = build_coldchain_trip_pdf(
+        device=dev,
+        from_date=f_lbl,
+        to_date=t_lbl,
+        trip_rows=trip_rows,
+        summary={
+            "trip_count": len(filtered),
+            "total_distance_km": round(total_dist, 2),
+            "in_band_pct": in_band_pct,
+            "avg_mkt_c": avg_mkt,
+            "total_cost_inr": round(total_cost, 2),
+            "total_waste_inr": round(total_waste, 2),
+            "total_usage_label": ee.get("usage_label") or "0.0 L",
+        },
+    )
+    fname = f"ColdChain_Report_{device_id}_{f_lbl}_to_{t_lbl}.pdf".replace(" ", "_")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )

@@ -959,7 +959,6 @@ const InnerGoogleFleetMap: React.FC<InnerGoogleFleetMapProps> = ({
               fullscreenControl={!streetViewOpen}
               mapTypeControl={false}
               zoomControl={false}
-              internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
               onClick={handleMapClick}
               style={{ width: '100%', height: '100%' }}
             >

@@ -188,6 +188,14 @@ class DevicesRepoMixin:
             if "tariff_inr" in data and data["tariff_inr"] is not None:
                 fields.append("tariff_inr = ?")
                 params.append(float(data["tariff_inr"]))
+        if "shelf_life_days" in data:
+            val = data["shelf_life_days"]
+            fields.append("shelf_life_days = ?")
+            params.append(float(val) if val not in (None, "") else None)
+        if "cargo_loaded_at_ms" in data:
+            val = data["cargo_loaded_at_ms"]
+            fields.append("cargo_loaded_at_ms = ?")
+            params.append(int(val) if val not in (None, "") else None)
 
         if not fields:
             return self.get_device(device_id)

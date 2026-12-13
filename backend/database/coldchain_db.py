@@ -136,6 +136,8 @@ class ColdChainDatabase(DevicesRepoMixin, TripsRepoMixin, AlertsRepoMixin):
                     conn.execute("ALTER TABLE devices ADD COLUMN IF NOT EXISTS fuel_mode VARCHAR(16) NOT NULL DEFAULT 'DIESEL_LPH';")
                     conn.execute("ALTER TABLE devices ADD COLUMN IF NOT EXISTS fuel_rate DOUBLE PRECISION NOT NULL DEFAULT 2.5;")
                     conn.execute("ALTER TABLE devices ADD COLUMN IF NOT EXISTS tariff_inr DOUBLE PRECISION NOT NULL DEFAULT 95.0;")
+                    conn.execute("ALTER TABLE devices ADD COLUMN IF NOT EXISTS shelf_life_days DOUBLE PRECISION;")
+                    conn.execute("ALTER TABLE devices ADD COLUMN IF NOT EXISTS cargo_loaded_at_ms BIGINT;")
                     conn.commit()
             return
 
@@ -384,6 +386,10 @@ class ColdChainDatabase(DevicesRepoMixin, TripsRepoMixin, AlertsRepoMixin):
                     conn.execute("ALTER TABLE devices ADD COLUMN fuel_rate REAL DEFAULT 2.5;")
                 if "tariff_inr" not in d_cols:
                     conn.execute("ALTER TABLE devices ADD COLUMN tariff_inr REAL DEFAULT 95.0;")
+                if "shelf_life_days" not in d_cols:
+                    conn.execute("ALTER TABLE devices ADD COLUMN shelf_life_days REAL;")
+                if "cargo_loaded_at_ms" not in d_cols:
+                    conn.execute("ALTER TABLE devices ADD COLUMN cargo_loaded_at_ms INTEGER;")
                 for tbl in ("telemetry_logs", "device_latest_state"):
                     t_cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()]
                     if "co2_ppm" not in t_cols:

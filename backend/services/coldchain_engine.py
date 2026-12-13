@@ -160,11 +160,24 @@ def compute_thermal_forecast(
     pred60 = round(current + slope * 60 * 0.52 * ambient_penalty, 2)
     model_source = "Linear Drift"
 
+    is_door_open_now = str(latest_pkt.get("door_status", "")).upper() == "OPEN"
+    is_comp_on_now = bool(latest_pkt.get("compressor_active", True))
+
     try:
         from ..ml.temp_predictor import predict_ml_horizons
         ml_res = predict_ml_horizons(ordered)
         if ml_res is not None:
-            pred15, pred30, pred60, ml_meta = ml_res
+            ml15, ml30, ml60, ml_meta = ml_res
+            # Physics sanity guard: prevent overfitted ML spikes when sealed + compressor ON + not warming
+            if not is_door_open_now and is_comp_on_now and slope <= 0.02:
+                ml15 = min(ml15, round(current + 0.6, 2))
+                ml30 = min(ml30, round(current + 1.0, 2))
+                ml60 = min(ml60, round(current + 1.4, 2))
+            elif not is_door_open_now and is_comp_on_now:
+                ml15 = min(ml15, round(current + max(1.5, slope * 25.0), 2))
+                ml30 = min(ml30, round(current + max(2.5, slope * 45.0), 2))
+                ml60 = min(ml60, round(current + max(3.5, slope * 75.0), 2))
+            pred15, pred30, pred60 = ml15, ml30, ml60
             model_source = str(ml_meta.get("model_source") or "ML (HistGBM/Ridge)")
     except Exception:
         pass

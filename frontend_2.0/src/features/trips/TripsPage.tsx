@@ -72,11 +72,36 @@ export const TripsPage: React.FC<TripsPageProps> = ({
   const [loadingDeviceTrips, setLoadingDeviceTrips] = useState(false);
   const [dateFilterMode, setDateFilterMode] = useState<'all' | 'custom'>('all');
   const [customDate, setCustomDate] = useState<string>(() => toLocalDateInput(0));
+  const [reportFromDate, setReportFromDate] = useState<string>(() => toLocalDateInput(-7));
+  const [reportToDate, setReportToDate] = useState<string>(() => toLocalDateInput(0));
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const [tripDetails, setTripDetails] = useState<TripDetails | null>(null);
   const [loadingTrip, setLoadingTrip] = useState(false);
-  const [subtab, setSubtab] = useState<'telemetry' | 'geofences' | 'events'>('telemetry');
+  const [subtab, setSubtab] = useState<'telemetry' | 'geofences' | 'events' | 'optimizer'>('telemetry');
   const [tripViewMode, setTripViewMode] = useState<'map' | '3d' | 'split'>('map');
+  const [useSmoothedPath, setUseSmoothedPath] = useState(false);
+  const [smoothedPathData, setSmoothedPathData] = useState<{
+    trip_id: string;
+    smoothed_waypoints: TripDetails['waypoints'];
+    raw_count: number;
+    smoothed_count: number;
+    outliers_removed: number;
+    compression_pct: number;
+  } | null>(null);
+  const [routeOptData, setRouteOptData] = useState<{
+    origin: { name: string; lat: number; lng: number };
+    baseline_stops: Array<{ name: string; lat: number; lng: number; urgency_score?: number }>;
+    optimized_stops: Array<{ name: string; lat: number; lng: number; urgency_score?: number }>;
+    baseline_distance_km: number;
+    optimized_distance_km: number;
+    distance_saved_km: number;
+    distance_saved_pct: number;
+    time_saved_min: number;
+    estimated_cost_saved_inr: number;
+  } | null>(null);
+  const [loadingRouteOpt, setLoadingRouteOpt] = useState(false);
+  const [previewOptOnMap, setPreviewOptOnMap] = useState(false);
   const [hidePhantomLegs, setHidePhantomLegs] = useState(true);
   const [ledgerSearch, setLedgerSearch] = useState('');
   const [ledgerStatus, setLedgerStatus] = useState<'ALL' | 'IN_PROGRESS' | 'COMPLETED' | 'EXCURSION'>('ALL');
@@ -120,6 +145,73 @@ export const TripsPage: React.FC<TripsPageProps> = ({
       cancelled = true;
     };
   }, [clickedDeviceId]);
+
+  useEffect(() => {
+    setPreviewOptOnMap(false);
+    if (!useSmoothedPath || !selectedTripId) {
+      setSmoothedPathData(null);
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/v1/trips/details/${encodeURIComponent(selectedTripId)}/smoothed?tolerance_m=25`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && d && Array.isArray(d.smoothed_waypoints)) {
+          setSmoothedPathData(d);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [useSmoothedPath, selectedTripId]);
+
+  const handleExportPdf = async (deviceId: string) => {
+    setExportingPdf(true);
+    try {
+      const qs = new URLSearchParams({ device_id: deviceId });
+      if (reportFromDate) qs.set('from_date', reportFromDate);
+      if (reportToDate) qs.set('to_date', reportToDate);
+      const res = await fetch(`/api/v1/trips/report-pdf?${qs.toString()}`);
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        window.alert(errBody.detail || `Unable to export PDF (${res.status})`);
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ColdChain_Report_${deviceId}_${reportFromDate || 'all'}_to_${reportToDate || 'today'}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Unable to export PDF report.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleRunRouteOptimizer = async () => {
+    setLoadingRouteOpt(true);
+    try {
+      const res = await fetch('/api/v1/routes/optimize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ device_id: selectedVehicle?.device_id }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setRouteOptData(data);
+      }
+    } catch {
+      // ignore network error
+    } finally {
+      setLoadingRouteOpt(false);
+    }
+  };
 
   // Geofence Form State
   const [gfName, setGfName] = useState('Balanagar Cold Waypoint');
@@ -242,28 +334,98 @@ export const TripsPage: React.FC<TripsPageProps> = ({
     };
   }, [selectedTripId]);
 
+  // Auto-refresh live IN_PROGRESS trip waypoints every 5s when not scrubbing/replaying
+  useEffect(() => {
+    if (!selectedTripId || tripDetails?.status !== 'IN_PROGRESS' || playing) return;
+    let cancelled = false;
+    const poll = () => {
+      fetch(`/api/v1/trips/details/${encodeURIComponent(selectedTripId)}`, {
+        headers: { 'ngrok-skip-browser-warning': 'true' },
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: TripDetails | null) => {
+          if (cancelled || !data || !Array.isArray(data.waypoints)) return;
+          setTripDetails((prev) => {
+            const wasAtEnd = prev && prev.waypoints.length > 0 && replayIdx >= prev.waypoints.length - 1;
+            if (wasAtEnd && data.waypoints.length > 0 && !useSmoothedPath) {
+              setReplayIdx(data.waypoints.length - 1);
+            }
+            return data;
+          });
+        })
+        .catch(() => {});
+    };
+    const id = window.setInterval(poll, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [selectedTripId, tripDetails?.status, playing, replayIdx, useSmoothedPath]);
+
   const selectedTrip = selectedTripId
     ? deviceTrips.find((t) => t.trip_id === selectedTripId) || tripDetails || null
     : null;
 
+  const activeWaypoints = useMemo(() => {
+    const rawWps = tripDetails?.waypoints ?? [];
+    if (previewOptOnMap && routeOptData) {
+      return [
+        {
+          lat: routeOptData.origin.lat,
+          lng: routeOptData.origin.lng,
+          speed_kmh: 0,
+          heading_deg: 0,
+          cargo_temp_c: rawWps[0]?.cargo_temp_c ?? 4.0,
+          timestamp: new Date().toISOString(),
+        },
+        ...routeOptData.optimized_stops.map((st, idx) => ({
+          lat: st.lat,
+          lng: st.lng,
+          speed_kmh: 35,
+          heading_deg: 0,
+          cargo_temp_c: rawWps[0]?.cargo_temp_c ?? 4.0,
+          timestamp: new Date(Date.now() + (idx + 1) * 900000).toISOString(),
+        })),
+      ];
+    }
+    if (
+      useSmoothedPath &&
+      smoothedPathData &&
+      smoothedPathData.trip_id === selectedTripId &&
+      smoothedPathData.smoothed_waypoints.length > 0
+    ) {
+      return smoothedPathData.smoothed_waypoints;
+    }
+    return rawWps;
+  }, [tripDetails?.waypoints, previewOptOnMap, routeOptData, useSmoothedPath, smoothedPathData, selectedTripId]);
+
   useEffect(() => {
-    if (!playing || !tripDetails || tripDetails.waypoints.length === 0) return;
-    const ms = Math.max(80, Math.round(600 / speedMult));
+    setReplayIdx((prev) =>
+      activeWaypoints.length > 0 ? Math.min(prev, activeWaypoints.length - 1) : 0
+    );
+  }, [activeWaypoints.length]);
+
+  useEffect(() => {
+    if (!playing || activeWaypoints.length === 0) return;
+    const ms = activeWaypoints.length > 200
+      ? Math.max(40, Math.round(120 / speedMult))
+      : Math.max(80, Math.round(600 / speedMult));
+    const step = activeWaypoints.length > 400 ? Math.max(1, Math.floor(activeWaypoints.length / 220)) : 1;
     const t = setInterval(() => {
       setReplayIdx((prev) => {
-        if (prev >= tripDetails.waypoints.length - 1) {
+        if (prev >= activeWaypoints.length - 1) {
           setPlaying(false);
           return prev;
         }
-        return prev + 1;
+        return Math.min(activeWaypoints.length - 1, prev + step);
       });
     }, ms);
     return () => clearInterval(t);
-  }, [playing, speedMult, tripDetails]);
+  }, [playing, speedMult, activeWaypoints.length]);
 
   const currentWp =
-    tripDetails?.waypoints[
-      Math.min((tripDetails.waypoints.length || 1) - 1, replayIdx)
+    activeWaypoints[
+      Math.min(Math.max(0, activeWaypoints.length - 1), replayIdx)
     ] ?? null;
 
   const isHaltedAtWp = useMemo(() => {
@@ -836,12 +998,32 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                 Vehicle Status
               </button>
 
+              <div className="h-8 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-1.5 text-[11px]">
+                <span className="text-slate-500 font-medium">From</span>
+                <input
+                  aria-label="PDF report from date"
+                  type="date"
+                  value={reportFromDate}
+                  onChange={(e) => setReportFromDate(e.target.value)}
+                  className="h-6 rounded border border-slate-200 bg-white px-1.5 font-mono text-[11px] text-slate-800 outline-none cursor-pointer"
+                />
+                <span className="text-slate-400">→</span>
+                <input
+                  aria-label="PDF report to date"
+                  type="date"
+                  value={reportToDate}
+                  onChange={(e) => setReportToDate(e.target.value)}
+                  className="h-6 rounded border border-slate-200 bg-white px-1.5 font-mono text-[11px] text-slate-800 outline-none cursor-pointer"
+                />
+              </div>
+
               <button
                 type="button"
-                onClick={() => onExportCsv(selectedVehicle.device_id)}
-                className="h-8 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap cursor-pointer transition-colors"
+                disabled={exportingPdf}
+                onClick={() => handleExportPdf(selectedVehicle.device_id)}
+                className="h-8 inline-flex items-center gap-1.5 rounded-lg bg-[#071A2F] px-3 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-50"
               >
-                <Download className="h-3.5 w-3.5" /> Export CSV
+                <Download className="h-3.5 w-3.5" /> {exportingPdf ? 'Generating...' : 'Export PDF'}
               </button>
             </div>
           </div>
@@ -926,25 +1108,41 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                     <span className="font-semibold text-slate-700 truncate">
                       {selectedTrip ? `${selectedTrip.origin} → ${selectedTrip.destination}` : selectedVehicle.address}
                     </span>
-                    <div className="flex items-center rounded-lg border border-slate-200 bg-white p-0.5 font-semibold">
-                      {(
-                        [
-                          ['map', '2D Map'],
-                          ['3d', '3D Replay'],
-                          ['split', 'Split'],
-                        ] as const
-                      ).map(([mode, label]) => (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() => setTripViewMode(mode)}
-                          className={`rounded-md px-2.5 py-1 text-[11px] cursor-pointer ${
-                            tripViewMode === mode ? 'bg-blue-600 text-white' : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      ))}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setUseSmoothedPath((v) => !v)}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                          useSmoothedPath
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                            : 'border-slate-200 bg-white text-slate-600 hover:text-slate-900'
+                        }`}
+                        title="Clean GPS outliers and smooth route breadcrumbs"
+                      >
+                        {useSmoothedPath && smoothedPathData && smoothedPathData.trip_id === selectedTripId
+                          ? `Smoothed · -${smoothedPathData.compression_pct}% pts (${smoothedPathData.outliers_removed} outliers)`
+                          : 'Smooth Path'}
+                      </button>
+                      <div className="flex items-center rounded-lg border border-slate-200 bg-white p-0.5 font-semibold">
+                        {(
+                          [
+                            ['map', '2D Map'],
+                            ['3d', '3D Replay'],
+                            ['split', 'Split'],
+                          ] as const
+                        ).map(([mode, label]) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setTripViewMode(mode)}
+                            className={`rounded-md px-2.5 py-1 text-[11px] cursor-pointer ${
+                              tripViewMode === mode ? 'bg-blue-600 text-white' : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
 
@@ -952,10 +1150,11 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                     {tripViewMode === 'map' && (
                       <LiveFleetMap
                         mode="trip"
-                        tripWaypoints={tripDetails.waypoints}
+                        tripWaypoints={activeWaypoints}
                         tripHalts={tripDetails.halts}
                         geofences={geofences}
-                        replayIndex={replayIdx}
+                        replayIndex={Math.min(replayIdx, Math.max(0, activeWaypoints.length - 1))}
+                        isPlaying={playing}
                         heightClass="h-[380px] lg:h-[460px]"
                         focusedLabel={selectedVehicle.device_id}
                         focusedVehicleName={selectedVehicle.vehicle_name}
@@ -976,10 +1175,11 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                         <LiveFleetMap
                           mode="trip"
-                          tripWaypoints={tripDetails.waypoints}
+                          tripWaypoints={activeWaypoints}
                           tripHalts={tripDetails.halts}
                           geofences={geofences}
-                          replayIndex={replayIdx}
+                          replayIndex={Math.min(replayIdx, Math.max(0, activeWaypoints.length - 1))}
+                          isPlaying={playing}
                           heightClass="h-[360px] lg:h-[460px]"
                           focusedLabel={selectedVehicle.device_id}
                           focusedVehicleName={selectedVehicle.vehicle_name}
@@ -1002,7 +1202,7 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        if (!playing && replayIdx >= tripDetails.waypoints.length - 1) setReplayIdx(0);
+                        if (!playing && replayIdx >= activeWaypoints.length - 1) setReplayIdx(0);
                         setPlaying((p) => !p);
                       }}
                       className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700 cursor-pointer shrink-0"
@@ -1029,8 +1229,8 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                     <input
                       type="range"
                       min={0}
-                      max={Math.max(0, tripDetails.waypoints.length - 1)}
-                      value={replayIdx}
+                      max={Math.max(0, activeWaypoints.length - 1)}
+                      value={Math.min(replayIdx, Math.max(0, activeWaypoints.length - 1))}
                       onChange={(e) => {
                         setPlaying(false);
                         setReplayIdx(Number(e.target.value));
@@ -1059,6 +1259,7 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                     ['telemetry', 'Telemetry & MKT'],
                     ['geofences', 'Geofences'],
                     ['events', `Halts & Events (${tripDetails?.halts.length ?? 0})`],
+                    ['optimizer', 'Route Optimizer'],
                   ] as const
                 ).map(([id, label]) => (
                   <button
@@ -1290,6 +1491,99 @@ export const TripsPage: React.FC<TripsPageProps> = ({
                           </button>
                         );
                       })
+                    )}
+                  </div>
+                )}
+
+                {subtab === 'optimizer' && (
+                  <div className="space-y-3 text-xs">
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-slate-900">Thermally-Aware Multi-Stop Optimizer</div>
+                        <div className="text-[11px] text-slate-500">
+                          Nearest-Neighbor + 2-Opt weighted by distance &amp; FEFO cargo urgency
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleRunRouteOptimizer}
+                        disabled={loadingRouteOpt}
+                        className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        {loadingRouteOpt ? 'Optimizing...' : routeOptData ? 'Re-Optimize' : 'Optimize Stop Order'}
+                      </button>
+                    </div>
+
+                    {routeOptData ? (
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-3 gap-2">
+                          <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5">
+                            <div className="text-[10px] font-semibold uppercase text-emerald-700">Distance Saved</div>
+                            <div className="mt-0.5 font-mono text-sm font-bold text-emerald-900 tabular-nums">
+                              {routeOptData.distance_saved_km.toFixed(1)} km ({routeOptData.distance_saved_pct}%)
+                            </div>
+                          </div>
+                          <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-2.5">
+                            <div className="text-[10px] font-semibold uppercase text-blue-700">Time Saved</div>
+                            <div className="mt-0.5 font-mono text-sm font-bold text-blue-900 tabular-nums">
+                              {routeOptData.time_saved_min.toFixed(1)} min
+                            </div>
+                          </div>
+                          <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5">
+                            <div className="text-[10px] font-semibold uppercase text-amber-800">Cooling Saved</div>
+                            <div className="mt-0.5 font-mono text-sm font-bold text-amber-900 tabular-nums">
+                              ₹{routeOptData.estimated_cost_saved_inr.toFixed(0)}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-slate-800">
+                              Optimized Sequence ({routeOptData.optimized_distance_km.toFixed(1)} km vs {routeOptData.baseline_distance_km.toFixed(1)} km baseline)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewOptOnMap((v) => !v)}
+                              className={`rounded-md border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                                previewOptOnMap
+                                  ? 'border-blue-300 bg-blue-50 text-blue-700'
+                                  : 'border-slate-200 bg-white text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              {previewOptOnMap ? 'Showing on Map' : 'Preview on Map'}
+                            </button>
+                          </div>
+                          <ol className="space-y-1.5">
+                            <li className="flex items-center gap-2 text-slate-600">
+                              <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-200 font-mono text-[10px] font-bold text-slate-700">
+                                0
+                              </span>
+                              <span className="font-medium text-slate-800">{routeOptData.origin.name}</span>
+                              <span className="text-[10px] text-slate-400">Origin</span>
+                            </li>
+                            {routeOptData.optimized_stops.map((st, idx) => (
+                              <li key={`${st.name}-${idx}`} className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-blue-600 font-mono text-[10px] font-bold text-white">
+                                    {idx + 1}
+                                  </span>
+                                  <span className="font-medium text-slate-900">{st.name}</span>
+                                </div>
+                                {st.urgency_score ? (
+                                  <span className="rounded bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] text-amber-800 border border-amber-200">
+                                    Urgency {st.urgency_score.toFixed(1)}
+                                  </span>
+                                ) : null}
+                              </li>
+                            ))}
+                          </ol>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-lg border border-dashed border-slate-200 p-5 text-center text-slate-500">
+                        Click <strong>Optimize Stop Order</strong> to sequence your geofenced delivery stops by shortest distance and thermal urgency.
+                      </div>
                     )}
                   </div>
                 )}

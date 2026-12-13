@@ -287,50 +287,49 @@ def compute_fefo_shelf_life(
     air_quality: Optional[Dict[str, Any]] = None,
     target_min_c: float = 2.0,
     target_max_c: float = 8.0,
+    history: Optional[List[Dict[str, Any]]] = None,
+    shelf_life_days: Optional[float] = None,
+    cargo_loaded_at_ms: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
-    Computes Dynamic Remaining Shelf-Life & FEFO Dispatch Priority from
-    cargo profile, thermal excursion dose, virtual core temp, and optional CO2/VOC air quality.
+    Computes Dynamic Remaining Shelf-Life & FEFO Dispatch Priority using:
+      - Per-vehicle editable baseline (`shelf_life_days`) or cargo profile default
+      - Elapsed transit/storage time (`cargo_loaded_at_ms` or telemetry span)
+      - Continuous Q10 / Arrhenius thermal aging across telemetry intervals + CO2/VOC impact
     """
+    import time as _time
+
     pm = physics_metrics or {}
     c = (cargo_type or "").strip().lower()
 
     is_pharma = any(k in c for k in ("vaccine", "mrna", "biologic", "pharma", "insulin", "antibiotic"))
-    if any(k in c for k in ("frozen", "cryo", "ice")):
-        nominal_hours = 720.0
-        profile_label = "Frozen Cargo (30d)"
+    is_frozen = any(k in c for k in ("frozen", "cryo", "ice"))
+    if is_frozen:
+        default_days = 30.0
+        base_label = "Frozen Cargo"
     elif any(k in c for k in ("meat", "fish", "poultry")):
-        nominal_hours = 96.0
-        profile_label = "Fresh Protein (4d)"
+        default_days = 4.0
+        base_label = "Fresh Protein"
     elif "leafy" in c or "vegetable" in c or "produce" in c:
-        nominal_hours = 120.0
-        profile_label = "Leafy Produce (5d)"
+        default_days = 5.0
+        base_label = "Leafy Produce"
     elif "tomato" in c or "fruit" in c:
-        nominal_hours = 168.0
-        profile_label = "Fresh Produce (7d)"
+        default_days = 7.0
+        base_label = "Fresh Produce"
     elif is_pharma:
-        nominal_hours = 720.0
-        profile_label = "Pharma Cold Corridor (30d)"
+        default_days = 30.0
+        base_label = "Pharma Cold Corridor"
     else:
-        nominal_hours = 240.0
-        profile_label = "Chilled Cargo (10d)"
+        default_days = 10.0
+        base_label = "Chilled Cargo"
+
+    effective_days = float(shelf_life_days) if (shelf_life_days is not None and float(shelf_life_days) > 0) else default_days
+    nominal_hours = round(effective_days * 24.0, 1)
+    profile_label = f"{base_label} ({effective_days:g}d)"
 
     dose = float(pm.get("excursion_dose_c_min") or 0.0)
     core_temp = pm.get("product_core_temp_c")
     core_status = str(pm.get("product_core_status") or "SAFE")
-
-    # Thermal degradation % (steeper for non-frozen perishables)
-    dose_sensitivity = 0.9 if "frozen" in c else 1.8 if not is_pharma else 2.2
-    thermal_loss_pct = min(85.0, dose * dose_sensitivity)
-
-    # Core over-temp Q10 acceleration penalty
-    if core_temp is not None:
-        ct = float(core_temp)
-        if ct > target_max_c:
-            thermal_loss_pct = min(92.0, thermal_loss_pct + (ct - target_max_c) * 6.5)
-        elif ct < target_min_c and not any(k in c for k in ("frozen", "cryo")):
-            # Freeze-damage penalty for vaccines & chilled produce
-            thermal_loss_pct = min(95.0, thermal_loss_pct + (target_min_c - ct) * (15.0 if is_pharma else 9.0))
 
     # Multi-gas (CO2 + VOC) spoilage acceleration when equipped
     aq = air_quality or {}
@@ -340,40 +339,110 @@ def compute_fefo_shelf_life(
     )
     gas_equipped = bool(aq.get("equipped")) or (bool(aq.get("available")) and has_gas_readings)
     gas_loss_pct = 0.0
+    gas_mult = 1.0
     if gas_equipped:
         spoilage_risk = float(aq.get("spoilage_risk_pct") or aq.get("risk_score") or 0.0)
         gas_loss_pct = min(50.0, spoilage_risk * 0.55)
+        gas_mult = 1.0 + min(1.5, spoilage_risk / 50.0)
 
-    total_loss_pct = min(98.0, round(thermal_loss_pct + gas_loss_pct, 1))
-    remaining_pct = round(max(2.0, 100.0 - total_loss_pct), 1)
-    remaining_hours = round(nominal_hours * (remaining_pct / 100.0), 1)
+    # Continuous Q10 / Arrhenius aging integration across telemetry intervals
+    q10 = 3.0 if is_pharma else (2.2 if is_frozen else 2.5)
+    valid_hist = sorted(
+        [p for p in (history or []) if p.get("cargo_temp_c") is not None and p.get("recorded_at_ms") is not None],
+        key=lambda r: int(r["recorded_at_ms"]),
+    )
+    now_ms = int(_time.time() * 1000)
+    if cargo_loaded_at_ms is not None and int(cargo_loaded_at_ms) > 0:
+        elapsed_hours = max(0.0, (now_ms - int(cargo_loaded_at_ms)) / 3_600_000.0)
+    elif len(valid_hist) >= 2:
+        elapsed_hours = max(0.0, (int(valid_hist[-1]["recorded_at_ms"]) - int(valid_hist[0]["recorded_at_ms"])) / 3_600_000.0)
+    else:
+        elapsed_hours = 0.0
+
+    q10_excess_hours = 0.0
+    weighted_factor_sum = 0.0
+    dt_total_hrs = 0.0
+    if len(valid_hist) >= 2:
+        # Use product_core_series if aligned, else fall back to cargo_temp_c
+        core_series = pm.get("product_core_series") or []
+        core_by_ms: Dict[int, float] = {}
+        if core_series and isinstance(core_series[0], dict):
+            core_by_ms = {
+                int(c_pt["recorded_at_ms"]): float(c_pt["core_temp_c"])
+                for c_pt in core_series
+                if c_pt.get("recorded_at_ms") is not None and c_pt.get("core_temp_c") is not None
+            }
+        elif len(core_series) == len(valid_hist):
+            core_by_ms = {
+                int(valid_hist[idx]["recorded_at_ms"]): float(core_series[idx])
+                for idx in range(len(valid_hist))
+                if core_series[idx] is not None
+            }
+        for i in range(1, len(valid_hist)):
+            t0 = int(valid_hist[i - 1]["recorded_at_ms"])
+            t1 = int(valid_hist[i]["recorded_at_ms"])
+            dt_hrs = max(0.0, min(0.25, (t1 - t0) / 3_600_000.0))  # cap offline gap at 15 min
+            if dt_hrs <= 0:
+                continue
+            temp_c = core_by_ms.get(t1, float(valid_hist[i]["cargo_temp_c"]))
+            if temp_c > target_max_c:
+                over_c = temp_c - target_max_c
+                factor = (q10 ** (over_c / 10.0)) * gas_mult
+            elif temp_c < target_min_c and not is_frozen:
+                under_c = target_min_c - temp_c
+                factor = (q10 ** (under_c / 5.0)) * gas_mult
+            else:
+                factor = 1.0 * gas_mult
+            q10_excess_hours += dt_hrs * max(0.0, factor - 1.0)
+            weighted_factor_sum += dt_hrs * factor
+            dt_total_hrs += dt_hrs
+
+    q10_aging_factor = round(weighted_factor_sum / dt_total_hrs, 2) if dt_total_hrs > 0 else round(gas_mult, 2)
+
+    # Combine continuous Q10 excess aging with instantaneous core/dose/gas degradation
+    dose_sensitivity = 0.9 if is_frozen else (1.8 if not is_pharma else 2.2)
+    thermal_loss_pct = min(85.0, dose * dose_sensitivity)
+    if core_temp is not None:
+        ct = float(core_temp)
+        if ct > target_max_c:
+            thermal_loss_pct = min(92.0, thermal_loss_pct + (ct - target_max_c) * 6.5)
+        elif ct < target_min_c and not is_frozen:
+            thermal_loss_pct = min(95.0, thermal_loss_pct + (target_min_c - ct) * (15.0 if is_pharma else 9.0))
+
+    dose_loss_hours = nominal_hours * (min(98.0, thermal_loss_pct + gas_loss_pct) / 100.0)
+    accelerated_loss_hours = round(max(dose_loss_hours, q10_excess_hours), 1)
+    remaining_hours = round(max(0.0, nominal_hours - elapsed_hours - accelerated_loss_hours), 1)
+    remaining_pct = round(max(0.0, min(100.0, (remaining_hours / max(1.0, nominal_hours)) * 100.0)), 1)
     remaining_days = round(remaining_hours / 24.0, 1)
-    loss_hours = round(nominal_hours - remaining_hours, 1)
+    loss_hours = accelerated_loss_hours
 
     if remaining_pct <= 45.0 or (is_pharma and core_status == "CORE_BREACH" and dose >= 20.0):
         priority = "QUARANTINE"
-        label = "QA Hold / Quarantine" if is_pharma else "Quarantine / Reject Risk"
+        label = "Hold / Inspect Cargo" if is_pharma else "Quarantine / Reject Risk"
     elif remaining_pct <= 70.0 or core_status == "CORE_BREACH":
         priority = "EXPEDITE_NOW"
-        label = "QA Excursion Review" if is_pharma else "Expedite Immediate Sale"
+        label = "Check Cargo Before Unload" if is_pharma else "Expedite Immediate Sale"
     elif remaining_pct <= 90.0 or gas_loss_pct >= 8.0 or dose > 0.0:
         priority = "PRIORITIZE_FEFO"
-        label = "Priority QA Check" if is_pharma else "Prioritize Dispatch (FEFO)"
+        label = "Deliver First" if is_pharma else "Prioritize Dispatch (FEFO)"
     else:
         priority = "NORMAL"
-        label = "Standard GDP Release" if is_pharma else "Normal FEFO Queue"
+        label = "Normal Dispatch" if is_pharma else "Normal FEFO Queue"
 
     gas_note = " + CO₂/VOC gas index" if gas_equipped else " (temp-only)"
     summary = (
-        f"{remaining_pct:.0f}% shelf-life remaining ({remaining_days:.1f}d of {nominal_hours / 24:.0f}d) "
-        f"from excursion dose {dose:.1f}°C·m{gas_note}."
+        f"{remaining_pct:.0f}% shelf-life remaining ({remaining_days:.1f}d of {effective_days:g}d, "
+        f"elapsed {elapsed_hours:.1f}h, Q10 {q10_aging_factor:.2f}×) from excursion dose {dose:.1f}°C·m{gas_note}."
     )
 
     return {
         "available": True,
         "cargo_category": "PHARMA_GDP" if is_pharma else "PERISHABLE_FOOD",
         "profile_label": profile_label,
+        "shelf_life_days": effective_days,
         "nominal_hours": nominal_hours,
+        "elapsed_hours": round(elapsed_hours, 1),
+        "q10_aging_factor": q10_aging_factor,
         "remaining_hours": remaining_hours,
         "remaining_days": remaining_days,
         "remaining_pct": remaining_pct,

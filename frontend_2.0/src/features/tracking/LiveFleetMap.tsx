@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
-import { ZoomIn, ZoomOut, Maximize2, Compass, Globe } from 'lucide-react';
+import { ZoomIn, ZoomOut, Maximize2, Compass, Globe, Navigation } from 'lucide-react';
 import type {
   FleetTableRow,
   GeofenceRecord,
@@ -25,6 +25,7 @@ interface LiveFleetMapProps {
   tripHalts?: TripHalt[];
   dailyLegs?: DailyTripLeg[];
   replayIndex?: number;
+  isPlaying?: boolean;
   heightClass?: string;
   focusedVehicleName?: string;
   focusedCargoType?: string;
@@ -210,6 +211,60 @@ function createVehicleMarkerIcon(
   });
 }
 
+function computeBearingDeg(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = Math.PI / 180;
+  const phi1 = lat1 * toRad;
+  const phi2 = lat2 * toRad;
+  const dLam = (lng2 - lng1) * toRad;
+  const y = Math.sin(dLam) * Math.cos(phi2);
+  const x = Math.cos(phi1) * Math.sin(phi2) - Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLam);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+function approxMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const dLat = (lat2 - lat1) * 111139;
+  const dLng = (lng2 - lng1) * 111139 * Math.cos(((lat1 + lat2) / 2) * (Math.PI / 180));
+  return Math.hypot(dLat, dLng);
+}
+
+const roadSegCache = new Map<string, [number, number][]>();
+
+async function fetchRoadCurveSegment(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): Promise<[number, number][]> {
+  const key = `${lat1.toFixed(4)},${lng1.toFixed(4)}->${lat2.toFixed(4)},${lng2.toFixed(4)}`;
+  const cached = roadSegCache.get(key);
+  if (cached) return cached;
+  const fallback: [number, number][] = [
+    [lat1, lng1],
+    [lat2, lng2],
+  ];
+  if (approxMeters(lat1, lng1, lat2, lng2) < 25) return fallback;
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 2200);
+  try {
+    const url = `https://router.project-osrm.org/route/v1/driving/${lng1.toFixed(6)},${lat1.toFixed(6)};${lng2.toFixed(6)},${lat2.toFixed(6)}?overview=full&geometries=geojson`;
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) return fallback;
+    const data = await res.json();
+    const coords = data?.routes?.[0]?.geometry?.coordinates;
+    if (Array.isArray(coords) && coords.length >= 2) {
+      const pts: [number, number][] = coords.map((c: [number, number]) => [Number(c[1]), Number(c[0])]);
+      if (roadSegCache.size > 200) roadSegCache.clear();
+      roadSegCache.set(key, pts);
+      return pts;
+    }
+  } catch {
+    // Offline fallback
+  } finally {
+    window.clearTimeout(timer);
+  }
+  return fallback;
+}
+
 export const LiveFleetMap: React.FC<LiveFleetMapProps> = (props) => {
   const { googleMapsApiKey, authFailed } = useMapsConfig();
   const [preferLeaflet, setPreferLeaflet] = useState(false);
@@ -271,6 +326,7 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
   tripHalts = [],
   dailyLegs = [],
   replayIndex = 0,
+  isPlaying = false,
   heightClass = 'h-[360px]',
   focusedVehicleName = 'Refrigerated Carrier',
   focusedCargoType = 'Cold Cargo',
@@ -287,10 +343,21 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const markersRef = useRef<Map<string, L.Marker>>(new Map());
+  const markerAnimRef = useRef<Map<string, number>>(new Map());
+  const lastPosRef = useRef<Map<string, [number, number]>>(new Map());
   const overlayLayerRef = useRef<L.LayerGroup | null>(null);
   const hasCenteredRef = useRef(false);
   const hasFittedTripRef = useRef<string>('');
+  const tripPrevPosRef = useRef<[number, number] | null>(null);
+  const tripAnimRafRef = useRef<number | null>(null);
   const [mapStyle, setMapStyle] = useState<MapStyleMode>('street');
+  const [followTrip, setFollowTrip] = useState(false);
+
+  useEffect(() => {
+    if (mode === 'trip' && isPlaying) {
+      setFollowTrip(true);
+    }
+  }, [mode, isPlaying]);
 
   const handleZoomIn = () => {
     mapRef.current?.zoomIn();
@@ -301,6 +368,7 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
   };
 
   const handleRegionalZoomOut = () => {
+    setFollowTrip(false);
     const map = mapRef.current;
     if (!map) return;
     // Set regional corridor zoom (zoom 10) centered on Sangareddy & Hyderabad Western Logistics Corridor
@@ -308,12 +376,13 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
   };
 
   const handleFitRoute = () => {
+    setFollowTrip(false);
     const map = mapRef.current;
     if (!map) return;
     if (mode === 'trip' && tripWaypoints.length > 0) {
       const allCoords = tripWaypoints.map((w) => [w.lat, w.lng] as [number, number]);
       const bounds = L.latLngBounds(allCoords);
-      map.fitBounds(bounds, { padding: [55, 55], maxZoom: 11 });
+      map.fitBounds(bounds, { padding: [55, 55], maxZoom: 14 });
     } else if (fleetRows.length > 0) {
       const validCoords = fleetRows
         .filter((r) => r.lat != null && r.lng != null && !isNaN(Number(r.lat)) && !isNaN(Number(r.lng)))
@@ -331,7 +400,7 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
     const map = L.map(containerRef.current, {
       center: [17.4483, 78.415],
       zoom: 12,
-      zoomControl: true,
+      zoomControl: false,
       attributionControl: true,
     });
 
@@ -351,7 +420,18 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
     overlayLayerRef.current = overlayGroup;
     mapRef.current = map;
 
+    const ro = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+          try {
+            map.invalidateSize({ animate: false });
+          } catch {}
+        })
+      : null;
+    if (ro && containerRef.current) ro.observe(containerRef.current);
+
     return () => {
+      ro?.disconnect();
+      if (tripAnimRafRef.current) window.cancelAnimationFrame(tripAnimRafRef.current);
       try {
         map.stop();
         map.off();
@@ -469,10 +549,53 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
       `;
 
       if (existing) {
-        existing.setLatLng([latNum, lngNum]);
         existing.setIcon(icon);
         existing.setPopupContent(popupHtml);
+        const prevPos = lastPosRef.current.get(row.device_id);
+        const distM = prevPos ? approxMeters(prevPos[0], prevPos[1], latNum, lngNum) : 0;
+        if (prevPos && distM > 5 && distM < 15000) {
+          const prevRaf = markerAnimRef.current.get(row.device_id);
+          if (prevRaf) window.cancelAnimationFrame(prevRaf);
+          const startLat = prevPos[0];
+          const startLng = prevPos[1];
+          lastPosRef.current.set(row.device_id, [latNum, lngNum]);
+
+          fetchRoadCurveSegment(startLat, startLng, latNum, lngNum).then((pathPts) => {
+            if (markersRef.current.get(row.device_id) !== existing) return;
+            const durationMs = 2400;
+            const tStart = performance.now();
+            const segCount = Math.max(1, pathPts.length - 1);
+
+            const stepAnim = (now: number) => {
+              const p = Math.min(1, (now - tStart) / durationMs);
+              const scaled = p * segCount;
+              const idx = Math.min(segCount - 1, Math.floor(scaled));
+              const localT = scaled - idx;
+              const a = pathPts[idx];
+              const b = pathPts[idx + 1];
+              const curLat = a[0] + (b[0] - a[0]) * localT;
+              const curLng = a[1] + (b[1] - a[1]) * localT;
+              existing.setLatLng([curLat, curLng]);
+              const el = existing.getElement();
+              const svgEl = el?.querySelector('svg');
+              if (svgEl && approxMeters(a[0], a[1], b[0], b[1]) > 0.5) {
+                const brg = computeBearingDeg(a[0], a[1], b[0], b[1]);
+                svgEl.style.transform = `rotate(${brg}deg)`;
+              }
+              if (p < 1) {
+                markerAnimRef.current.set(row.device_id, window.requestAnimationFrame(stepAnim));
+              } else {
+                markerAnimRef.current.delete(row.device_id);
+              }
+            };
+            markerAnimRef.current.set(row.device_id, window.requestAnimationFrame(stepAnim));
+          });
+        } else {
+          lastPosRef.current.set(row.device_id, [latNum, lngNum]);
+          existing.setLatLng([latNum, lngNum]);
+        }
       } else {
+        lastPosRef.current.set(row.device_id, [latNum, lngNum]);
         const marker = L.marker([latNum, lngNum], { icon })
           .addTo(map)
           .bindPopup(popupHtml);
@@ -729,7 +852,13 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
           : 'OPTIMAL';
 
       const tripConnectivity = focusedConnectivity === 'ONLINE' ? 'ONLINE' : 'OFFLINE';
-      L.marker([currentWp.lat, currentWp.lng], {
+      const prevTripWp = safeIdx > 0 ? tripWaypoints[safeIdx - 1] : null;
+      const tripHeading =
+        prevTripWp && approxMeters(prevTripWp.lat, prevTripWp.lng, currentWp.lat, currentWp.lng) > 2
+          ? computeBearingDeg(prevTripWp.lat, prevTripWp.lng, currentWp.lat, currentWp.lng)
+          : currentWp.heading_deg;
+      const startPos = tripPrevPosRef.current ?? [currentWp.lat, currentWp.lng];
+      const tripMarker = L.marker(startPos, {
         icon: createVehicleMarkerIcon(
           focusedLabel,
           focusedVehicleName,
@@ -737,10 +866,40 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
           wpTemp,
           wpStatus,
           tripConnectivity,
-          currentWp.heading_deg,
+          tripHeading,
           true
         ),
       }).addTo(group);
+
+      if (tripAnimRafRef.current) window.cancelAnimationFrame(tripAnimRafRef.current);
+      const hopDist = approxMeters(startPos[0], startPos[1], currentWp.lat, currentWp.lng);
+      if (hopDist > 1 && hopDist < 3000) {
+        const t0 = performance.now();
+        const dur = isPlaying ? 180 : 280;
+        const animStep = (now: number) => {
+          const p = Math.min(1, (now - t0) / dur);
+          const curLat = startPos[0] + (currentWp.lat - startPos[0]) * p;
+          const curLng = startPos[1] + (currentWp.lng - startPos[1]) * p;
+          tripMarker.setLatLng([curLat, curLng]);
+          tripPrevPosRef.current = [curLat, curLng];
+          if (p < 1) {
+            tripAnimRafRef.current = window.requestAnimationFrame(animStep);
+          } else {
+            tripAnimRafRef.current = null;
+          }
+        };
+        tripAnimRafRef.current = window.requestAnimationFrame(animStep);
+      } else {
+        tripPrevPosRef.current = [currentWp.lat, currentWp.lng];
+      }
+
+      if (followTrip && (map as any)._loaded) {
+        if (map.getZoom() < 15) {
+          map.setView([currentWp.lat, currentWp.lng], 16, { animate: true });
+        } else {
+          map.panTo([currentWp.lat, currentWp.lng], { animate: true, duration: 0.35 });
+        }
+      }
 
       for (const h of tripHalts) {
         L.circleMarker([h.lat, h.lng], {
@@ -773,13 +932,30 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
     focusedVehicleName,
     focusedCargoType,
     focusedConnectivity,
+    followTrip,
+    isPlaying,
   ]);
 
   return (
     <div className={`relative isolate z-0 w-full overflow-hidden rounded-xl border border-slate-300 ${heightClass}`}>
       <div ref={containerRef} className="h-full w-full" />
 
-      <div className="absolute right-2.5 top-2.5 z-[500] flex flex-wrap items-center gap-2">
+      <div className="absolute left-2.5 right-2.5 top-2.5 z-[500] flex flex-wrap items-center justify-end gap-1.5">
+        {mode === 'trip' && (
+          <button
+            type="button"
+            onClick={() => setFollowTrip((v) => !v)}
+            title="Auto-zoom & follow vehicle while travelling"
+            className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold shadow-md backdrop-blur cursor-pointer ${
+              followTrip
+                ? 'border-blue-600 bg-blue-600 text-white'
+                : 'border-slate-300 bg-white/95 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <Navigation className="h-3 w-3" />
+            <span>{followTrip ? 'Following' : 'Follow'}</span>
+          </button>
+        )}
         {/* Quick Zoom & Corridor Controls */}
         <div className="flex items-center rounded-lg border border-slate-300 bg-white/95 p-0.5 text-[11px] font-semibold text-slate-700 shadow-md backdrop-blur">
           <button

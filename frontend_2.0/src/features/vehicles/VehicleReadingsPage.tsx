@@ -64,6 +64,8 @@ interface VehicleReadingsPageProps {
       sampling_interval_sec?: number;
       imei?: string;
       reefer_class?: string;
+      shelf_life_days?: number | null;
+      cargo_loaded_at_ms?: number | null;
     }
   ) => Promise<void>;
   onDeleteDevice?: (deviceId: string) => Promise<void>;
@@ -137,6 +139,8 @@ export const VehicleReadingsPage: React.FC<VehicleReadingsPageProps> = ({
   const [editMax, setEditMax] = useState('8.0');
   const [editImei, setEditImei] = useState('');
   const [editReeferClass, setEditReeferClass] = useState('HEAVY_TRAILER');
+  const [editShelfLifeDays, setEditShelfLifeDays] = useState('');
+  const [resetLoadClock, setResetLoadClock] = useState(false);
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -157,6 +161,8 @@ export const VehicleReadingsPage: React.FC<VehicleReadingsPageProps> = ({
     setEditMax(String(row?.target_max_c ?? dev?.target_max_c ?? 8.0));
     setEditImei(dev?.imei || '');
     setEditReeferClass(dev?.reefer_class || 'HEAVY_TRAILER');
+    setEditShelfLifeDays(dev?.shelf_life_days != null ? String(dev.shelf_life_days) : '');
+    setResetLoadClock(false);
     setConfirmDelete(false);
     setIsDeleting(false);
     setEditError(null);
@@ -176,6 +182,8 @@ export const VehicleReadingsPage: React.FC<VehicleReadingsPageProps> = ({
         target_max_c: Number(editMax),
         imei: editImei.trim(),
         reefer_class: editReeferClass,
+        shelf_life_days: editShelfLifeDays.trim() ? Number(editShelfLifeDays) : null,
+        ...(resetLoadClock ? { cargo_loaded_at_ms: Date.now() } : {}),
       });
       setEditModalOpen(false);
     } catch (err) {
@@ -1680,6 +1688,10 @@ export const VehicleReadingsPage: React.FC<VehicleReadingsPageProps> = ({
         setEditImei={setEditImei}
         editReeferClass={editReeferClass}
         setEditReeferClass={setEditReeferClass}
+        editShelfLifeDays={editShelfLifeDays}
+        setEditShelfLifeDays={setEditShelfLifeDays}
+        resetLoadClock={resetLoadClock}
+        setResetLoadClock={setResetLoadClock}
         canDelete={Boolean(onDeleteDevice)}
         confirmDelete={confirmDelete}
         setConfirmDelete={setConfirmDelete}

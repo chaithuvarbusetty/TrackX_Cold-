@@ -1,20 +1,15 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# ColdChain (TracX) — Frontend
 
-# Run and deploy your AI Studio app
-
-This contains everything you need to run your app locally.
-
-View your app in AI Studio: https://ai.studio/apps/ac408239-1bf5-4049-83cd-21bd5313aafe
+React + TypeScript + Vite dashboard for real-time cold-chain fleet monitoring, AI thermal forecasting, and trip custody tracking.
 
 ## Run Locally
 
-**Prerequisites:**  Node.js
-
+**Prerequisites:** Node.js
 
 1. Install dependencies:
    `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
+2. Configure `.env` (optional `VITE_GOOGLE_MAPS_API_KEY` for Google Maps / Street View; Leaflet works out of the box)
+3. Start the dev server:
    `npm run dev`
+4. Typecheck & build:
+   `npm run lint && npm run build`
