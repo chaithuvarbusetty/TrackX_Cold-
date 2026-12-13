@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { HelpCircle, LogOut, Menu, Terminal, User } from 'lucide-react';
-import type { ModuleId } from '../shared/types';
+import { Cpu, HelpCircle, LogOut, Menu, Terminal, User } from 'lucide-react';
+import type { ConnectionStatus } from '../../api/client';
+import type { ModuleId } from '../../shared/types';
 
 interface TopNavbarProps {
   activeModule: ModuleId;
   onSelectModule: (mod: ModuleId) => void;
   activeAlertCount: number;
   onOpenAlertsDrawer: () => void;
+  onOpenMlops?: () => void;
   onLogout?: () => void;
+  connectionStatus?: ConnectionStatus;
   currentUser?: {
     username: string;
     email?: string;
@@ -20,7 +23,7 @@ const NAV_ITEMS: Array<{ id: ModuleId; label: string }> = [
   { id: 'thermal-status', label: 'Thermal Status' },
   { id: 'vehicle-readings', label: 'Vehicle Monitoring' },
   { id: 'trips', label: 'Trips' },
-  { id: 'help', label: 'Help' },
+  { id: 'analytics', label: 'Analytics' },
 ];
 
 export const TopNavbar: React.FC<TopNavbarProps> = ({
@@ -28,7 +31,9 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   onSelectModule,
   activeAlertCount,
   onOpenAlertsDrawer,
+  onOpenMlops,
   onLogout,
+  connectionStatus = 'live',
   currentUser,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -58,7 +63,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     .toUpperCase();
   return (
     <header className="sticky top-0 z-50 border-b border-sky-400/20 bg-[#07182f]/95 text-slate-100 shadow-lg">
-      <div className="mx-auto flex h-14 md:h-16 max-w-[1440px] items-center justify-between gap-4 md:gap-8 px-4 sm:px-6">
+      <div className="mx-auto flex h-14 md:h-15 max-w-[1680px] items-center justify-between gap-4 md:gap-8 px-4 sm:px-6 lg:px-8">
         {/* Zone 1: Single-line Brand Wordmark */}
         <button
           type="button"
@@ -100,6 +105,27 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
 
         {/* Zone 3: Primary Actions */}
         <div className="flex items-center gap-2 shrink-0">
+          <span
+            title={`Stream status: ${connectionStatus}`}
+            className={`hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] font-semibold uppercase ${
+              connectionStatus === 'live'
+                ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-300'
+                : connectionStatus === 'reconnecting'
+                  ? 'border-amber-400/30 bg-amber-500/15 text-amber-300'
+                  : 'border-rose-400/30 bg-rose-500/15 text-rose-300'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                connectionStatus === 'live'
+                  ? 'bg-emerald-400 animate-pulse'
+                  : connectionStatus === 'reconnecting'
+                    ? 'bg-amber-400 animate-pulse'
+                    : 'bg-rose-400'
+              }`}
+            />
+            {connectionStatus}
+          </span>
           <button
             type="button"
             onClick={onOpenAlertsDrawer}
@@ -161,6 +187,24 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
                       <div className="text-[10px] text-slate-400">Live packets &amp; ingestion logs</div>
                     </div>
                   </a>
+
+                  {onOpenMlops && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenMlops();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+                    >
+                      <Cpu className="h-4 w-4 text-blue-600" />
+                      <div>
+                        <div>AI &amp; MLOps Health</div>
+                        <div className="text-[10px] text-slate-400">Model MAE, drift &amp; retrain</div>
+                      </div>
+                    </button>
+                  )}
 
                   <button
                     type="button"

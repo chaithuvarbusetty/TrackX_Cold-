@@ -23,6 +23,18 @@ export function formatLiveClock(ms: number): string {
   });
 }
 
+export function formatDurationCompact(totalSeconds: number): string {
+  const secs = Math.max(0, Math.floor(totalSeconds || 0));
+  const days = Math.floor(secs / 86400);
+  const hours = Math.floor((secs % 86400) / 3600);
+  const mins = Math.floor((secs % 3600) / 60);
+  const remSecs = secs % 60;
+  if (days > 0) return `${days}d ${hours}h ${mins}m`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  if (mins > 0) return `${mins}m ${remSecs}s`;
+  return `${remSecs}s`;
+}
+
 export function formatRelativeAge(lastSeenMs: number, nowMs: number): string {
   if (!lastSeenMs || lastSeenMs <= 0 || !Number.isFinite(lastSeenMs)) {
     return 'Awaiting';

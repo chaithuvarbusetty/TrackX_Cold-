@@ -105,6 +105,7 @@ class AlertsRepoMixin:
                 "ai_analysis": str(a.get("ai_analysis") or ""),
                 "status": str(a["status"]),
                 "created_at_ms": ts_ms,
+                "date_str": time.strftime("%Y-%m-%d", tm),
                 "time_str": time.strftime("%H:%M:%S", tm)
             })
         return result
@@ -134,6 +135,7 @@ class AlertsRepoMixin:
                     res = dict(alert)
                     res["alert_id"] = str(existing_id)
                     res["created_at_ms"] = ts_ms
+                    res["date_str"] = time.strftime("%Y-%m-%d", tm)
                     res["time_str"] = time.strftime("%H:%M:%S", tm)
                     return res
 
@@ -152,6 +154,7 @@ class AlertsRepoMixin:
         tm = time.localtime(ts_ms / 1000)
         res = dict(alert)
         res["created_at_ms"] = ts_ms
+        res["date_str"] = time.strftime("%Y-%m-%d", tm)
         res["time_str"] = time.strftime("%H:%M:%S", tm)
         return res
 
@@ -177,8 +180,39 @@ class AlertsRepoMixin:
             "ai_analysis": str(row["ai_analysis"]),
             "status": str(row["status"]),
             "created_at_ms": ts_ms,
+            "date_str": time.strftime("%Y-%m-%d", tm),
             "time_str": time.strftime("%H:%M:%S", tm)
         }
+
+    def bulk_update_alert_status(self, alert_ids: List[str], status: str, allowed_devices: Optional[set] = None) -> int:
+        if not alert_ids:
+            return 0
+        placeholders = ",".join(["?"] * len(alert_ids))
+        params: List[Any] = [status, *alert_ids]
+        extra = ""
+        if allowed_devices is not None:
+            if not allowed_devices:
+                return 0
+            dev_ph = ",".join(["?"] * len(allowed_devices))
+            extra = f" AND device_id IN ({dev_ph})"
+            params.extend(sorted(allowed_devices))
+        with self.get_connection() as conn:
+            cur = conn.execute(
+                f"UPDATE alerts SET status = ? WHERE alert_id IN ({placeholders}){extra}",
+                params,
+            )
+            conn.commit()
+            return int(cur.rowcount or 0)
+
+    def resolve_active_alerts_by_type(self, device_id: str, alert_type: str) -> int:
+        """Auto-resolves Active alerts of a given type when the hardware condition recovers."""
+        with self.get_connection() as conn:
+            cur = conn.execute(
+                "UPDATE alerts SET status = 'Resolved' WHERE device_id = ? AND alert_type = ? AND status = 'Active'",
+                (device_id, alert_type),
+            )
+            conn.commit()
+            return int(cur.rowcount or 0)
 
     # --- DIAGNOSTICS & BENCHMARK ---
     def get_diagnostics(self) -> Dict[str, Any]:

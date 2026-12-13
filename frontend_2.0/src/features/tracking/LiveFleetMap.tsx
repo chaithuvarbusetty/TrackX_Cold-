@@ -8,11 +8,11 @@ import type {
   TripHalt,
   TripWaypoint,
   DailyTripLeg,
-} from '../shared/types';
-import { getVehicleCargoProfile, type VehicleBodyType } from '../utils/vehicleCargo';
-import { useMapsConfig } from '../context/MapsConfigContext';
+} from '../../shared/types';
+import { getVehicleCargoProfile, type VehicleBodyType } from '../../utils/vehicleCargo';
+import { useMapsConfig } from '../../context/MapsConfigContext';
 import { GoogleFleetMap } from './GoogleFleetMap';
-import type { StreetViewSyncContext } from '../utils/mapHelpers';
+import type { StreetViewSyncContext } from '../../utils/mapHelpers';
 
 interface LiveFleetMapProps {
   mode: 'overview' | 'live' | 'trip';
@@ -30,6 +30,8 @@ interface LiveFleetMapProps {
   focusedCargoType?: string;
   focusedLabel?: string;
   focusedConnectivity?: string;
+  focusedTargetMin?: number;
+  focusedTargetMax?: number;
   preferStreetView?: boolean;
   onOpen3DView?: () => void;
   onStreetViewChange?: (ctx: StreetViewSyncContext) => void;
@@ -187,7 +189,7 @@ function createVehicleMarkerIcon(
     headingDeg
   );
 
-  const isReal = deviceId === 'GW-001';
+  const isReal = !deviceId.startsWith('SIM-');
   const realTag = isReal && connectivity === 'ONLINE' ? '<span style="background:#0284c7;color:#fff;padding:0.5px 3.5px;border-radius:2px;font-size:8px;font-weight:bold;margin-right:2px;">LIVE</span>' : '';
 
   return L.divIcon({
@@ -274,6 +276,8 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
   focusedCargoType = 'Cold Cargo',
   focusedLabel = 'UNIT',
   focusedConnectivity,
+  focusedTargetMin = 2.0,
+  focusedTargetMax = 8.0,
   preferStreetView = false,
   onOpen3DView,
   canUseGoogle,
@@ -436,18 +440,24 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
         isSelected
       );
 
-      const isReal = row.device_id === 'GW-001';
+      const imeiLabel = row.imei ? `IMEI: ${escapeHtml(row.imei)}` : '';
+      const accLabel =
+        row.location_accuracy_m != null
+          ? `GPS Acc: ±${Number(row.location_accuracy_m).toFixed(1)}m`
+          : '';
+      const hwMetaLine = [imeiLabel, accLabel].filter(Boolean).join(' · ');
+      const isLiveHw = !row.device_id.startsWith('SIM-') && row.connectivity === 'ONLINE';
       const popupHtml = `
         <div style="font-family:DM Sans,sans-serif;min-width:215px;font-size:12px;">
           <div style="font-weight:700;color:#0f172a;display:flex;align-items:center;justify-content:space-between;">
             <span>${escapeHtml(row.device_id)} · ${escapeHtml(row.vehicle_name)}</span>
-            ${isReal && row.connectivity === 'ONLINE' ? '<span style="background:#0284c7;color:#fff;padding:2px 5px;border-radius:3px;font-size:9px;font-weight:700;">LIVE HARDWARE</span>' : ''}
+            ${isLiveHw ? '<span style="background:#0284c7;color:#fff;padding:2px 5px;border-radius:3px;font-size:9px;font-weight:700;">LIVE HARDWARE</span>' : ''}
           </div>
           <div style="margin-top:3px;font-size:11px;font-weight:600;color:${profile.accentHex};">
             ${escapeHtml(profile.vehicleClassLabel)} · ${escapeHtml(row.cargo_type)}
           </div>
           <div style="margin-top:4px;color:#475569;font-size:11px;">${escapeHtml(row.address || 'Awaiting GPS Fix')}</div>
-          ${isReal ? '<div style="margin-top:3px;color:#0284c7;font-size:10px;font-family:IBM Plex Mono,monospace;">IMEI: 860738070471994 · GPS Acc: ±20.4m</div>' : ''}
+          ${hwMetaLine ? `<div style="margin-top:3px;color:#0284c7;font-size:10px;font-family:IBM Plex Mono,monospace;">${hwMetaLine}</div>` : ''}
           <div style="margin-top:6px;display:flex;justify-content:space-between;font-family:IBM Plex Mono,monospace;">
             <span>Temp: ${row.current_temp_c !== null && row.current_temp_c !== undefined ? `<strong style="color:${row.status === 'EXCURSION' ? '#e11d48' : '#1d4ed8'}">${row.current_temp_c.toFixed(2)}°C</strong>` : '<strong style="color:#d97706">--.-°C (Probe Standby)</strong>'}</span>
             <span>${(row.speed_kmh ?? 0).toFixed(0)} km/h</span>
@@ -708,11 +718,12 @@ const LeafletFleetMapInner: React.FC<LeafletFleetMapInnerProps> = ({
         !isNaN(Number(currentWp.cargo_temp_c))
           ? Number(currentWp.cargo_temp_c)
           : null;
+      const margin = Math.max(0.5, (focusedTargetMax - focusedTargetMin) * 0.15);
       const wpStatus =
         wpTemp !== null
-          ? wpTemp > 8
+          ? wpTemp < focusedTargetMin || wpTemp > focusedTargetMax
             ? 'EXCURSION'
-            : wpTemp >= 7
+            : wpTemp <= focusedTargetMin + margin || wpTemp >= focusedTargetMax - margin
               ? 'WARNING'
               : 'OPTIMAL'
           : 'OPTIMAL';

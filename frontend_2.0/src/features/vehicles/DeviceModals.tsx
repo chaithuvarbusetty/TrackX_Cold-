@@ -19,6 +19,8 @@ export interface RegisterDeviceModalProps {
   setNewMin: (v: string) => void;
   newMax: string;
   setNewMax: (v: string) => void;
+  newReeferClass?: string;
+  setNewReeferClass?: (v: string) => void;
 }
 
 export const RegisterDeviceModal: React.FC<RegisterDeviceModalProps> = ({
@@ -39,6 +41,8 @@ export const RegisterDeviceModal: React.FC<RegisterDeviceModalProps> = ({
   setNewMin,
   newMax,
   setNewMax,
+  newReeferClass = 'HEAVY_TRAILER',
+  setNewReeferClass,
 }) => {
   if (!open) return null;
 
@@ -143,6 +147,22 @@ export const RegisterDeviceModal: React.FC<RegisterDeviceModalProps> = ({
             </div>
           </div>
 
+          {setNewReeferClass && (
+            <div>
+              <label className="mb-1 block text-slate-600 font-medium">Reefer Class &amp; Fuel Rate</label>
+              <select
+                value={newReeferClass}
+                onChange={(e) => setNewReeferClass(e.target.value)}
+                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-slate-900 cursor-pointer"
+              >
+                <option value="MINI_VAN">Mini City Van · Diesel 1.0 L/hr (₹95/L)</option>
+                <option value="MEDIUM_LCV">Medium LCV Truck · Diesel 1.8 L/hr (₹95/L)</option>
+                <option value="HEAVY_TRAILER">Heavy Trailer · Diesel 2.5 L/hr (₹95/L)</option>
+                <option value="ELECTRIC_REEFER">EV / Cold Box · Electric 3.5 kW (₹9.5/kWh)</option>
+              </select>
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
@@ -182,6 +202,8 @@ export interface EditDeviceModalProps {
   setEditMax: (v: string) => void;
   editImei: string;
   setEditImei: (v: string) => void;
+  editReeferClass?: string;
+  setEditReeferClass?: (v: string) => void;
   canDelete: boolean;
   confirmDelete: boolean;
   setConfirmDelete: (v: boolean) => void;
@@ -206,6 +228,8 @@ export const EditDeviceModal: React.FC<EditDeviceModalProps> = ({
   setEditMax,
   editImei,
   setEditImei,
+  editReeferClass = 'HEAVY_TRAILER',
+  setEditReeferClass,
   canDelete,
   confirmDelete,
   setConfirmDelete,
@@ -300,6 +324,22 @@ export const EditDeviceModal: React.FC<EditDeviceModalProps> = ({
               className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-slate-900"
             />
           </div>
+
+          {setEditReeferClass && (
+            <div>
+              <label className="mb-1 block text-slate-600 font-medium">Reefer Class &amp; Fuel Rate</label>
+              <select
+                value={editReeferClass}
+                onChange={(e) => setEditReeferClass(e.target.value)}
+                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-slate-900 cursor-pointer"
+              >
+                <option value="MINI_VAN">Mini City Van · Diesel 1.0 L/hr (₹95/L)</option>
+                <option value="MEDIUM_LCV">Medium LCV Truck · Diesel 1.8 L/hr (₹95/L)</option>
+                <option value="HEAVY_TRAILER">Heavy Trailer · Diesel 2.5 L/hr (₹95/L)</option>
+                <option value="ELECTRIC_REEFER">EV / Cold Box · Electric 3.5 kW (₹9.5/kWh)</option>
+              </select>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
             {canDelete ? (

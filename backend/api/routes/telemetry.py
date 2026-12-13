@@ -16,7 +16,7 @@ import time
 import logging
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, Response, HTMLResponse
 
 from ...database.coldchain_db import coldchain_db
@@ -198,7 +198,7 @@ def _safe_int(val: Any, default: int = 0) -> int:
 @telemetry_router.post("/api/v1/telemetry/tamper")
 @telemetry_router.post("/api/container/data")
 @telemetry_router.post("/data")
-async def ingest_hardware_telemetry(payload: Dict[str, Any]):
+async def ingest_hardware_telemetry(request: Request, payload: Dict[str, Any]):
     """
     Ingests live telemetry from physical IoT hardware (Quectel EC200U, ESP32, STM32).
     Evaluates safety rules, computes AI forecast, persists into PostgreSQL, and broadcasts.
@@ -218,23 +218,34 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
     if not dev and raw_dev_id:
         dev = coldchain_db.get_device(raw_dev_id)
 
-    # 3. Fallback to default GW-001 if no identifiers are given
-    if not dev and not raw_dev_id and not payload_imei:
-        dev = coldchain_db.get_device("GW-001")
-
     if not dev:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Device not registered. Please register the hardware tracker in the dashboard first (IMEI: '{payload_imei}', Device ID: '{raw_dev_id}')."
+            detail=f"Device not registered. Provide a registered IMEI or device_id (IMEI: '{payload_imei}', Device ID: '{raw_dev_id}')."
         )
 
-    # Strict IMEI verification: If device has an IMEI and payload specifies an IMEI, they must match!
+    # Strict IMEI verification: registered devices with an IMEI require a matching IMEI in payload
     reg_imei = str(dev.get("imei") or "").strip()
-    if payload_imei and reg_imei and payload_imei != reg_imei:
+    if reg_imei and payload_imei != reg_imei:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"IMEI mismatch: payload IMEI '{payload_imei}' does not match registered device '{dev['device_id']}' IMEI '{reg_imei}'."
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"IMEI verification failed for device '{dev['device_id']}'."
         )
+
+    # Optional shared-secret device key check when DEVICE_INGEST_KEY is configured
+    expected_ingest_key = os.environ.get("DEVICE_INGEST_KEY", "").strip()
+    if expected_ingest_key:
+        import hmac as _hmac
+        provided_key = str(
+            request.headers.get("x-device-key")
+            or payload.get("device_key")
+            or ""
+        ).strip()
+        if not provided_key or not _hmac.compare_digest(provided_key, expected_ingest_key):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or missing device ingestion key."
+            )
 
     dev_id = dev["device_id"]
     prev_ingest = _LAST_INGEST_MS.get(dev_id, 0)
@@ -266,6 +277,21 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
         humidity = _safe_float(raw_hum, default=None)
     else:
         humidity = None
+
+    raw_co2 = payload.get("co2_ppm") if payload.get("co2_ppm") is not None else payload.get("co2")
+    if raw_co2 is not None and str(raw_co2).strip() not in ["", "None", "null", "NONE", "NULL"]:
+        co2_ppm = _safe_float(raw_co2, default=None)
+    else:
+        co2_ppm = None
+
+    raw_voc = next(
+        (payload.get(k) for k in ("voc_alcohol", "voc_index", "tvoc_ppb", "voc_rel", "voc") if payload.get(k) is not None),
+        None,
+    )
+    if raw_voc is not None and str(raw_voc).strip() not in ["", "None", "null", "NONE", "NULL"]:
+        voc_alcohol = _safe_float(raw_voc, default=None)
+    else:
+        voc_alcohol = None
 
     raw_lat = payload.get("latitude") if payload.get("latitude") is not None else payload.get("lat", payload.get("gps_lat"))
     gps_lat = None
@@ -373,6 +399,8 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
         "cargo_temp_c": cargo_temp,
         "ambient_temp_c": ambient_temp,
         "humidity_pct": humidity,
+        "co2_ppm": co2_ppm,
+        "voc_alcohol": voc_alcohol,
         "lat": lat,
         "lng": lng,
         "altitude_m": _safe_float(payload.get("altitude_m", payload.get("altitude")), default=602.8),
@@ -387,7 +415,15 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
         "door_status": door,
         "tamper": tamper,
         "battery_pct": battery,
-        "compressor_active": bool(payload.get("compressor_active", True)),
+        "compressor_active": (
+            float(payload["compressor_current_a"]) > 0.5
+            if payload.get("compressor_current_a") is not None
+            else (
+                bool(int(payload["compressor_relay"]))
+                if payload.get("compressor_relay") is not None
+                else bool(payload.get("compressor_active", True))
+            )
+        ),
         "distance_km": dist,
         "address": address,
         "sub_area": sub_area,
@@ -494,15 +530,37 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
             if al:
                 new_alerts.append(al)
 
-        if door == "OPEN":
+        if door == "OPEN" and not bool(packet.get("geofence_inside", False)):
             al = coldchain_engine._maybe_create_alert(
                 dev_id, "Door Breach",
                 f"Security Breach on {dev.get('vehicle_name', dev_id)}: Cargo bay door OPEN at {address}.",
-                "CRITICAL", f"Chamber door opened unexpectedly outside authorized loading bay.",
+                "CRITICAL", "Chamber door opened unexpectedly outside authorized loading bay.",
                 now_ms
             )
             if al:
                 new_alerts.append(al)
+
+        if not packet.get("compressor_active", True):
+            al = coldchain_engine._maybe_create_alert(
+                dev_id, "Compressor Fault",
+                f"Reefer compressor OFF on {dev.get('vehicle_name', dev_id)} while cargo is {cargo_temp if cargo_temp is not None else '--'}°C.",
+                "HIGH", "Hardware compressor relay/current sense reported unit OFF.",
+                now_ms
+            )
+            if al:
+                new_alerts.append(al)
+
+        # Auto-resolve transient hardware alerts when conditions recover
+        coldchain_db.resolve_active_alerts_by_type(dev_id, "Node Offline")
+        if node_connected:
+            coldchain_db.resolve_active_alerts_by_type(dev_id, "Sensor Probe Disconnected")
+        if rssi >= -92:
+            coldchain_db.resolve_active_alerts_by_type(dev_id, "Weak Signal Warning")
+        if door == "SEALED":
+            coldchain_db.resolve_active_alerts_by_type(dev_id, "Door Breach")
+            coldchain_db.resolve_active_alerts_by_type(dev_id, "Door Open Prolonged")
+        if packet.get("compressor_active", True):
+            coldchain_db.resolve_active_alerts_by_type(dev_id, "Compressor Fault")
 
         if tamper:
             al = coldchain_engine._maybe_create_alert(
@@ -573,7 +631,7 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
                 "cargo_temp_c": cargo_temp,
                 "ambient_temp_c": ambient_temp,
                 "door_status": door,
-                "compressor_active": compressor,
+                "compressor_active": packet.get("compressor_active", True),
             })
             if len(st.recent_samples) > 20:
                 st.recent_samples.pop(0)
@@ -612,6 +670,47 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
         if len(RECENT_HARDWARE_PACKETS) > 50:
             RECENT_HARDWARE_PACKETS.pop(0)
 
+        from ...services.driver_alert import evaluate_driver_alert_loop
+        recent_hist = coldchain_db.get_device_telemetry_history(dev_id, limit=24)
+        driver_cmd = evaluate_driver_alert_loop(
+            dev_id,
+            recent_hist[:-1] if recent_hist else [],
+            packet,
+            target_min_c=float(dev.get("target_min_c", 2.0)),
+            target_max_c=float(dev.get("target_max_c", 8.0)),
+            dispatch_external=True,
+        )
+
+        # Prolonged Door Open (> 3 min) alert + Spoilage Gas (CO2/VOC) alert
+        if driver_cmd["trigger"] == "DOOR_OPEN_3M":
+            mins = max(3, driver_cmd["door_open_duration_sec"] // 60)
+            al = coldchain_engine._maybe_create_alert(
+                dev_id, "Door Open Prolonged",
+                f"Door left OPEN for {mins} min on {dev.get('vehicle_name', dev_id)} at {address}.",
+                "HIGH", "In-cab buzzer triggered; prolonged door opening risks thermal excursion.",
+                now_ms
+            )
+            if al:
+                push_service.dispatch_alert(al)
+                await manager.broadcast({"type": "ALERT_NEW", "server_ts_ms": now_ms, "alert": al})
+
+        if co2_ppm is not None and voc_alcohol is not None and co2_ppm >= 1000.0:
+            from ...ai.adapter import dict_to_raw_packet
+            from ...ai.air_quality import AirQualityIntelligence
+            pkts = [dict_to_raw_packet(r, dev=dev) for r in recent_hist[-20:]]
+            if pkts:
+                aq = AirQualityIntelligence.evaluate(pkts[-1], pkts[:-1])
+                if aq.get("event_type") in ("EARLY_SPOILAGE_RISK", "VOC_SURGE"):
+                    al = coldchain_engine._maybe_create_alert(
+                        dev_id, "Early Spoilage Risk",
+                        f"{aq.get('event_type').replace('_', ' ').title()} on {dev.get('vehicle_name', dev_id)}: CO2 {co2_ppm:.0f} ppm.",
+                        "CRITICAL", str(aq.get("reason") or "Elevated CO2 + VOC detected."),
+                        now_ms
+                    )
+                    if al:
+                        push_service.dispatch_alert(al)
+                        await manager.broadcast({"type": "ALERT_NEW", "server_ts_ms": now_ms, "alert": al})
+
         return {
             "status": "ok",
             "device_id": dev_id,
@@ -624,7 +723,13 @@ async def ingest_hardware_telemetry(payload: Dict[str, Any]):
             "last_known_lng": lng,
             "speed_kmh": speed,
             "heading_deg": heading,
-            "forecast": forecast
+            "forecast": forecast,
+            "gateway_commands": {
+                "buzzer_active": driver_cmd["buzzer_active"],
+                "led_state": driver_cmd["led_state"],
+                "trigger": driver_cmd["trigger"],
+                "message": driver_cmd["driver_message"],
+            },
         }
     except Exception as e:
         print(f"[-] Ingestion processing error: {e}", flush=True)

@@ -7,7 +7,7 @@ Safety Excursion, Tamper, and Real-Time Alarm Audit Routes for ColdChain CMS.
 """
 
 import time
-from typing import Optional, Literal
+from typing import Optional, Literal, List
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 from ...core.auth import get_request_user, scope_owner
@@ -18,6 +18,11 @@ alerts_router = APIRouter(tags=["Alerts"])
 
 
 class AlertStatusPayload(BaseModel):
+    status: Literal["Active", "Acknowledged", "Resolved"]
+
+
+class BulkAlertStatusPayload(BaseModel):
+    alert_ids: List[str]
     status: Literal["Active", "Acknowledged", "Resolved"]
 
 
@@ -53,3 +58,24 @@ async def update_alert_status(alert_id: str, payload: AlertStatusPayload):
     })
 
     return {"alert": updated}
+
+
+@alerts_router.post("/api/v1/alerts/bulk-status")
+async def bulk_update_alerts(request: Request, payload: BulkAlertStatusPayload):
+    """Updates status for multiple filtered alerts in one request."""
+    owner = scope_owner(get_request_user(request))
+    allowed_devices = (
+        {d["device_id"] for d in coldchain_db.get_devices(owner_username=owner)}
+        if owner is not None
+        else None
+    )
+    updated_count = coldchain_db.bulk_update_alert_status(
+        payload.alert_ids, payload.status, allowed_devices=allowed_devices
+    )
+    await manager.broadcast({
+        "type": "ALERTS_BULK_UPDATED",
+        "server_ts_ms": int(time.time() * 1000),
+        "alert_ids": payload.alert_ids,
+        "status": payload.status,
+    })
+    return {"updated": updated_count, "status": payload.status}

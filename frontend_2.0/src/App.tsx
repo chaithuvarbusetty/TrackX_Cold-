@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Eye, EyeOff, Lock, X } from 'lucide-react';
+import { AlertTriangle, X } from 'lucide-react';
+import type { AuthUser, ConnectionStatus } from './api/client';
+import { AuthPage } from './features/auth/AuthPage';
 import type {
   AlertItem,
   AlertStatus,
@@ -8,24 +10,26 @@ import type {
   FleetOverviewPayload,
   GeofenceRecord,
   ModuleId,
+  SimulationActionType,
   TelemetryPoint,
   TemperatureForecast,
   WsTelemetryMessage,
 } from './shared/types';
-import type { SimulationActionType } from './server/telemetryEngine';
-import { TopNavbar } from './components/TopNavbar';
-import { OperationsDrawer } from './components/CargoShell';
-import { LiveTrackingPage } from './components/LiveTrackingPage';
-import { ThermalStatusPage } from './components/ThermalStatusPage';
-import { VehicleReadingsPage } from './components/VehicleReadingsPage';
-import { TripsPage } from './components/TripsPage';
-import { HelpPage } from './components/HelpPage';
-import { ErrorBoundary } from './components/ErrorBoundary';
+import { TopNavbar } from './components/layout/TopNavbar';
+import { OperationsDrawer } from './components/layout/CargoShell';
+import { MlopsHealthModal } from './features/thermal/MlopsHealthModal';
+import { LiveTrackingPage } from './features/tracking/LiveTrackingPage';
+import { ThermalStatusPage } from './features/thermal/ThermalStatusPage';
+import { VehicleReadingsPage } from './features/vehicles/VehicleReadingsPage';
+import { TripsPage } from './features/trips/TripsPage';
+import { AnalyticsPage } from './features/analytics/AnalyticsPage';
+import { HelpPage } from './components/layout/HelpPage';
+import { ErrorBoundary } from './components/layout/ErrorBoundary';
 import {
   PrivacyPolicyModal,
   TermsOfServiceModal,
   OperationsFooter,
-} from './components/LegalModals';
+} from './components/layout/LegalModals';
 import { MapsConfigContext } from './context/MapsConfigContext';
 
 function computeClientForecast(
@@ -140,21 +144,12 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
-  const [currentUser, setCurrentUser] = useState<{
-    username: string;
-    email?: string;
-    role: string;
-  } | null>(null);
-  const [loginUsername, setLoginUsername] = useState('');
-  const [registerEmail, setRegisterEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
-  const [loginError, setLoginError] = useState<string | null>(null);
-  const [loginSubmitting, setLoginSubmitting] = useState(false);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>(() =>
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting'
+  );
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  const [mlopsOpen, setMlopsOpen] = useState(false);
 
   const dismissToast = useCallback((alertId: string) => {
     setAlertToasts((prev) => prev.filter((t) => t.alert_id !== alertId));
@@ -294,17 +289,44 @@ export default function App() {
   }, [authenticated, selectedDeviceId, loadDeviceHistory]);
 
   useEffect(() => {
+    const onAuthExpired = () => {
+      setAuthenticated(false);
+      setCurrentUser(null);
+      wsRef.current?.close();
+    };
+    const onOnline = () => setConnectionStatus('reconnecting');
+    const onOffline = () => setConnectionStatus('offline');
+    window.addEventListener('tracx-auth-expired', onAuthExpired);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('tracx-auth-expired', onAuthExpired);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!authenticated) return;
     let closed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
 
     const connect = () => {
+      if (closed) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setConnectionStatus('offline');
+        reconnectTimer = setTimeout(connect, 5000);
+        return;
+      }
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${window.location.host}/ws/telemetry`);
       wsRef.current = ws;
 
       ws.onopen = () => {
         if (closed) return;
+        attempt = 0;
+        setConnectionStatus('live');
         ws.send(
           JSON.stringify({
             type: 'SELECT_DEVICE',
@@ -403,7 +425,11 @@ export default function App() {
 
       ws.onclose = () => {
         if (closed) return;
-        reconnectTimer = setTimeout(connect, 1500);
+        const offlineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+        setConnectionStatus(offlineNow ? 'offline' : 'reconnecting');
+        const delayMs = Math.min(15000, 1500 * Math.pow(2, attempt));
+        attempt = Math.min(attempt + 1, 4);
+        reconnectTimer = setTimeout(connect, delayMs);
       };
     };
 
@@ -414,71 +440,6 @@ export default function App() {
       wsRef.current?.close();
     };
   }, [authenticated]);
-
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoginSubmitting(true);
-    setLoginError(null);
-    try {
-      if (authTab === 'register') {
-        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(registerEmail.trim())) {
-          throw new Error('Please enter a valid email address');
-        }
-        if (loginPassword.length < 8) {
-          throw new Error('Password must be at least 8 characters');
-        }
-        if (!/[A-Z]/.test(loginPassword) || !/[a-z]/.test(loginPassword) || !/[0-9]/.test(loginPassword)) {
-          throw new Error('Password must include uppercase, lowercase, and a number');
-        }
-        if (loginPassword !== confirmPassword) {
-          throw new Error('Passwords do not match');
-        }
-      }
-      const endpoint = authTab === 'register' ? '/api/v1/auth/register' : '/api/v1/auth/login';
-      const payload = authTab === 'register'
-        ? {
-            username: loginUsername.trim(),
-            email: registerEmail.trim().toLowerCase(),
-            password: loginPassword,
-          }
-        : {
-            username: loginUsername.trim(),
-            password: loginPassword,
-          };
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = typeof body.detail === 'string'
-          ? body.detail
-          : Array.isArray(body.detail)
-            ? body.detail.map((d: any) => d.msg || 'Invalid input').join(', ')
-            : 'Authentication failed';
-        throw new Error(msg);
-      }
-      setLoginUsername('');
-      setRegisterEmail('');
-      setLoginPassword('');
-      setConfirmPassword('');
-      setShowPassword(false);
-      setShowConfirmPassword(false);
-      if (body?.username) {
-        setCurrentUser({
-          username: String(body.username),
-          email: body.email ? String(body.email) : undefined,
-          role: String(body.role || 'operator'),
-        });
-      }
-      setAuthenticated(true);
-    } catch (err) {
-      setLoginError(err instanceof Error ? err.message : 'Authentication failed');
-    } finally {
-      setLoginSubmitting(false);
-    }
-  };
 
   const handleLogout = async () => {
     await fetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
@@ -499,6 +460,7 @@ export default function App() {
     target_min_c: number;
     target_max_c: number;
     sampling_interval_sec: number;
+    reefer_class?: string;
   }) => {
     const res = await fetch('/api/v1/devices', {
       method: 'POST',
@@ -530,6 +492,7 @@ export default function App() {
       target_max_c?: number;
       sampling_interval_sec?: number;
       imei?: string;
+      reefer_class?: string;
     }
   ) => {
     setOverview((prev) => {
@@ -655,6 +618,24 @@ export default function App() {
     }
   };
 
+  const handleBulkUpdateAlertStatus = async (alertIds: string[], status: AlertStatus) => {
+    if (alertIds.length === 0) return;
+    const res = await fetch('/api/v1/alerts/bulk-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ alert_ids: alertIds, status }),
+    });
+    if (!res.ok) return;
+    const idSet = new Set(alertIds);
+    setAlerts((prev) =>
+      prev.map((a) => (idSet.has(a.alert_id) ? { ...a, status } : a))
+    );
+    const ovResp = await fetch('/api/v1/fleet/overview');
+    if (ovResp.ok) {
+      setOverview(await ovResp.json());
+    }
+  };
+
   const handleRefreshGeofences = async () => {
     const resp = await fetch('/api/v1/geofences');
     if (resp.ok) {
@@ -759,209 +740,12 @@ export default function App() {
 
   if (!authenticated) {
     return (
-      <div
-        className="relative min-h-screen bg-[#07182f] bg-cover bg-center flex items-center justify-center p-4 overflow-hidden"
-        style={{ backgroundImage: "url('/assets/login-bg.jpg')" }}
-      >
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#041022]/75 via-[#07182f]/60 to-[#041022]/85"
-        />
-        <div className="relative z-10 w-full max-w-sm space-y-6">
-          <div className="text-center space-y-1.5">
-            <h1 className="font-display text-3xl font-bold tracking-tight text-white">
-              Cold<span className="text-sky-400">Chain</span> CMS
-            </h1>
-            <p className="text-xs text-slate-300">
-              Fleet Telemetry &amp; Route Intelligence
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-white/15 bg-white/95 p-7 shadow-2xl backdrop-blur-md">
-            <div className="flex items-center justify-between border-b border-slate-200/80 pb-4">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/15 text-sky-600 shrink-0">
-                  <Lock className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="font-display text-base font-bold text-slate-900">
-                    {authTab === 'login' ? 'Sign In' : 'Create Account'}
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    {authTab === 'login' ? 'Access live fleet telemetry' : 'Register a new operator account'}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4 grid grid-cols-2 rounded-lg bg-slate-100 p-1 text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthTab('login');
-                  setLoginError(null);
-                  setLoginUsername('');
-                  setRegisterEmail('');
-                  setLoginPassword('');
-                  setConfirmPassword('');
-                  setShowPassword(false);
-                  setShowConfirmPassword(false);
-                }}
-                className={`rounded-md py-1.5 transition-colors cursor-pointer ${
-                  authTab === 'login'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthTab('register');
-                  setLoginError(null);
-                  setLoginUsername('');
-                  setRegisterEmail('');
-                  setLoginPassword('');
-                  setConfirmPassword('');
-                  setShowPassword(false);
-                  setShowConfirmPassword(false);
-                }}
-                className={`rounded-md py-1.5 transition-colors cursor-pointer ${
-                  authTab === 'register'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Register
-              </button>
-            </div>
-
-            <form onSubmit={handleLogin} className="mt-4 space-y-4 text-xs">
-              {loginError && (
-                <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-rose-700 font-medium">
-                  {loginError}
-                </div>
-              )}
-              {authTab === 'register' ? (
-                <>
-                  <div>
-                    <label className="mb-1.5 block font-semibold text-slate-700">Username</label>
-                    <input
-                      type="text"
-                      required
-                      minLength={3}
-                      autoComplete="username"
-                      placeholder="Choose a username (3+ chars)"
-                      value={loginUsername}
-                      onChange={(e) => setLoginUsername(e.target.value)}
-                      className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1.5 block font-semibold text-slate-700">Email</label>
-                    <input
-                      type="email"
-                      required
-                      autoComplete="email"
-                      placeholder="you@company.com"
-                      value={registerEmail}
-                      onChange={(e) => setRegisterEmail(e.target.value)}
-                      className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
-                    />
-                  </div>
-                </>
-              ) : (
-                <div>
-                  <label className="mb-1.5 block font-semibold text-slate-700">Email</label>
-                  <input
-                    type="email"
-                    required
-                    autoComplete="email"
-                    placeholder="you@company.com"
-                    value={loginUsername}
-                    onChange={(e) => setLoginUsername(e.target.value)}
-                    className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
-                  />
-                </div>
-              )}
-              <div>
-                <label className="mb-1.5 block font-semibold text-slate-700">Password</label>
-                <div className="relative">
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={authTab === 'register' ? 8 : 1}
-                    autoComplete={authTab === 'register' ? 'new-password' : 'current-password'}
-                    placeholder={authTab === 'register' ? 'Min 8 chars, A-Z, a-z, 0-9' : 'Enter password'}
-                    value={loginPassword}
-                    onChange={(e) => setLoginPassword(e.target.value)}
-                    className="h-10 w-full rounded-lg border border-slate-300 bg-white pl-3 pr-10 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-700 cursor-pointer"
-                  >
-                    {showPassword ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
-                  </button>
-                </div>
-              </div>
-              {authTab === 'register' && (
-                <>
-                  <div>
-                    <label className="mb-1.5 block font-semibold text-slate-700">Confirm Password</label>
-                    <div className="relative">
-                      <input
-                        type={showConfirmPassword ? 'text' : 'password'}
-                        required
-                        minLength={8}
-                        autoComplete="new-password"
-                        placeholder="Re-enter password"
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        className="h-10 w-full rounded-lg border border-slate-300 bg-white pl-3 pr-10 text-sm text-slate-900 focus:border-sky-500 focus:outline-hidden"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowConfirmPassword((v) => !v)}
-                        aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                        className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-700 cursor-pointer"
-                      >
-                        {showConfirmPassword ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-50 border border-slate-200 p-2.5 text-[11px]">
-                    <span className={loginPassword.length >= 8 ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
-                      {loginPassword.length >= 8 ? '✓' : '○'} 8+ characters
-                    </span>
-                    <span className={/[A-Z]/.test(loginPassword) && /[a-z]/.test(loginPassword) ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
-                      {/[A-Z]/.test(loginPassword) && /[a-z]/.test(loginPassword) ? '✓' : '○'} Upper &amp; lower case
-                    </span>
-                    <span className={/[0-9]/.test(loginPassword) ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
-                      {/[0-9]/.test(loginPassword) ? '✓' : '○'} At least 1 number
-                    </span>
-                    <span className={confirmPassword.length > 0 && loginPassword === confirmPassword ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
-                      {confirmPassword.length > 0 && loginPassword === confirmPassword ? '✓' : '○'} Passwords match
-                    </span>
-                  </div>
-                </>
-              )}
-              <button
-                type="submit"
-                disabled={loginSubmitting}
-                className="w-full rounded-lg bg-sky-600 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-sky-700 disabled:opacity-50 cursor-pointer transition-colors"
-              >
-                {loginSubmitting
-                  ? (authTab === 'register' ? 'Creating Account...' : 'Signing In...')
-                  : (authTab === 'register' ? 'Create Account' : 'Sign In')}
-              </button>
-            </form>
-          </div>
-        </div>
-      </div>
+      <AuthPage
+        onAuthenticated={(user) => {
+          setCurrentUser(user);
+          setAuthenticated(true);
+        }}
+      />
     );
   }
 
@@ -988,13 +772,15 @@ export default function App() {
           <TopNavbar
             activeModule={activeModule}
             onSelectModule={(mod) => handleNavigateModule(mod, false)}
-            activeAlertCount={overview?.kpis.active_alerts ?? 0}
+            activeAlertCount={alerts.filter((a) => a.status === 'Active').length}
             onOpenAlertsDrawer={() => setDrawerOpen(true)}
+            onOpenMlops={() => setMlopsOpen(true)}
             onLogout={() => setLogoutConfirmOpen(true)}
             currentUser={currentUser}
+            connectionStatus={connectionStatus}
           />
 
-        <main className="mx-auto w-full max-w-[1440px] flex-1 px-6 py-6">
+        <main className="mx-auto w-full max-w-[1680px] flex-1 px-4 sm:px-6 lg:px-8 py-4 sm:py-5">
           {!overview ? (
             <div className="surface-panel rounded-xl p-12 text-center text-sm text-slate-600 space-y-3">
               {loadError ? (
@@ -1040,6 +826,7 @@ export default function App() {
                   onSelectDevice={setSelectedDeviceId}
                   onNavigateModule={handleNavigateModule}
                   onExportCsv={handleExportCsv}
+                  onOpenMlops={() => setMlopsOpen(true)}
                   forecast={activeForecast}
                   nowMs={nowMs}
                 />
@@ -1079,6 +866,15 @@ export default function App() {
                 </ErrorBoundary>
               )}
 
+              {activeModule === 'analytics' && (
+                <ErrorBoundary>
+                  <AnalyticsPage
+                    onSelectDevice={(deviceId) => setSelectedDeviceId(deviceId)}
+                    onNavigateModule={(mod) => handleNavigateModule(mod)}
+                  />
+                </ErrorBoundary>
+              )}
+
               {activeModule === 'help' && (
                 <HelpPage
                   fleetRows={overview.fleet_table}
@@ -1106,6 +902,7 @@ export default function App() {
         fleetRows={overview?.fleet_table ?? []}
         diagnostics={diagnostics}
         onUpdateAlertStatus={handleUpdateAlertStatus}
+        onBulkUpdateAlertStatus={handleBulkUpdateAlertStatus}
         onFocusVehicle={(id) => {
           setSelectedDeviceId(id);
           setActiveModule('vehicle-readings');
@@ -1122,6 +919,12 @@ export default function App() {
       <TermsOfServiceModal
         open={termsOpen}
         onClose={() => setTermsOpen(false)}
+      />
+
+      <MlopsHealthModal
+        open={mlopsOpen}
+        onClose={() => setMlopsOpen(false)}
+        isAdmin={currentUser?.role === 'admin'}
       />
 
       {logoutConfirmOpen && (

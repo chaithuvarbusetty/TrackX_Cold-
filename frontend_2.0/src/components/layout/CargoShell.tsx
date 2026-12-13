@@ -1,14 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
+  BatteryWarning,
   Bell,
   Check,
   CheckCircle2,
   Database,
+  DoorOpen,
   Droplets,
   FlaskConical,
   HeartPulse,
   Info,
+  MapPin,
   Microscope,
   Package,
   Play,
@@ -16,12 +20,18 @@ import {
   ShieldAlert,
   ShieldPlus,
   Smartphone,
+  Snowflake,
   Syringe,
   TestTube2,
+  Thermometer,
   Trash2,
+  Unplug,
   Volume2,
   Wifi,
+  WifiOff,
+  Wind,
   X,
+  ZapOff,
 } from 'lucide-react';
 import type {
   AlertItem,
@@ -29,12 +39,12 @@ import type {
   DbDiagnosticsPayload,
   FleetTableRow,
   ModuleId,
-} from '../shared/types';
+} from '../../shared/types';
 import {
   getVehicleCargoProfile,
   type VehicleBodyType,
   type VehicleCargoProfile,
-} from '../utils/vehicleCargo';
+} from '../../utils/vehicleCargo';
 
 export const CargoPageBackdrop: React.FC<{ moduleId: ModuleId }> = () => {
   return null;
@@ -45,7 +55,7 @@ export const CargoHeroBanner: React.FC<{
   children: React.ReactNode;
 }> = ({ children }) => {
   return (
-    <section className="hero-frost-banner relative overflow-hidden rounded-xl p-6">
+    <section className="hero-frost-banner relative overflow-hidden rounded-xl px-5 py-4">
       <div className="relative z-10">{children}</div>
     </section>
   );
@@ -211,8 +221,57 @@ interface OperationsDrawerProps {
   fleetRows: FleetTableRow[];
   diagnostics: DbDiagnosticsPayload | null;
   onUpdateAlertStatus: (alertId: string, status: AlertStatus) => Promise<void>;
+  onBulkUpdateAlertStatus?: (alertIds: string[], status: AlertStatus) => Promise<void>;
   onFocusVehicle: (deviceId: string) => void;
   onRunBenchmark: () => Promise<void>;
+}
+
+function getAlertVisual(alertType: string, severity: string): {
+  icon: React.ReactNode;
+  badgeClass: string;
+} {
+  const t = alertType.toLowerCase();
+  const isCrit = severity === 'CRITICAL';
+  const defaultTone = isCrit
+    ? 'bg-rose-100 text-rose-700 border-rose-200'
+    : severity === 'HIGH'
+      ? 'bg-amber-100 text-amber-800 border-amber-200'
+      : 'bg-sky-100 text-sky-700 border-sky-200';
+
+  if (t.includes('freeze')) {
+    return { icon: <Snowflake className="h-3.5 w-3.5" />, badgeClass: 'bg-sky-100 text-sky-700 border-sky-200' };
+  }
+  if (t.includes('temperature') || t.includes('thermal') || t.includes('excursion')) {
+    return { icon: <Thermometer className="h-3.5 w-3.5" />, badgeClass: defaultTone };
+  }
+  if (t.includes('door')) {
+    return { icon: <DoorOpen className="h-3.5 w-3.5" />, badgeClass: defaultTone };
+  }
+  if (t.includes('compressor')) {
+    return { icon: <ZapOff className="h-3.5 w-3.5" />, badgeClass: 'bg-rose-100 text-rose-700 border-rose-200' };
+  }
+  if (t.includes('probe')) {
+    return { icon: <Unplug className="h-3.5 w-3.5" />, badgeClass: 'bg-amber-100 text-amber-800 border-amber-200' };
+  }
+  if (t.includes('tamper')) {
+    return { icon: <ShieldAlert className="h-3.5 w-3.5" />, badgeClass: 'bg-rose-100 text-rose-700 border-rose-200' };
+  }
+  if (t.includes('geofence enter')) {
+    return { icon: <MapPin className="h-3.5 w-3.5" />, badgeClass: 'bg-emerald-100 text-emerald-700 border-emerald-200' };
+  }
+  if (t.includes('geofence')) {
+    return { icon: <MapPin className="h-3.5 w-3.5" />, badgeClass: 'bg-amber-100 text-amber-800 border-amber-200' };
+  }
+  if (t.includes('battery')) {
+    return { icon: <BatteryWarning className="h-3.5 w-3.5" />, badgeClass: 'bg-amber-100 text-amber-800 border-amber-200' };
+  }
+  if (t.includes('offline') || t.includes('signal')) {
+    return { icon: <WifiOff className="h-3.5 w-3.5" />, badgeClass: defaultTone };
+  }
+  if (t.includes('spoilage') || t.includes('voc') || t.includes('co2')) {
+    return { icon: <Wind className="h-3.5 w-3.5" />, badgeClass: 'bg-rose-100 text-rose-700 border-rose-200' };
+  }
+  return { icon: <AlertTriangle className="h-3.5 w-3.5" />, badgeClass: defaultTone };
 }
 
 function urlBase64ToUint8Array(base64String: string) {
@@ -247,12 +306,17 @@ export const OperationsDrawer: React.FC<OperationsDrawerProps> = ({
   fleetRows,
   diagnostics,
   onUpdateAlertStatus,
+  onBulkUpdateAlertStatus,
   onFocusVehicle,
   onRunBenchmark,
 }) => {
   const [tab, setTab] = useState<'alerts' | 'mobile_alerts'>('alerts');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | AlertStatus>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | AlertStatus>('Active');
+  const [vehicleFilter, setVehicleFilter] = useState<string>('ALL');
+  const [dateFilter, setDateFilter] = useState<string>('');
+  const [severityFilter, setSeverityFilter] = useState<string>('ALL');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   // Mobile Push State
   const [mobiles, setMobiles] = useState<Array<{
@@ -492,12 +556,48 @@ export const OperationsDrawer: React.FC<OperationsDrawerProps> = ({
     } catch (e) {}
   };
 
+  const getAlertDateStr = (a: AlertItem): string => {
+    if (a.date_str) return a.date_str;
+    if (!a.created_at_ms) return '';
+    const d = new Date(a.created_at_ms);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  };
+
+  const vehicleOptions = useMemo(() => {
+    const ids = new Set<string>(fleetRows.map((r) => r.device_id));
+    alerts.forEach((a) => {
+      if (a.device_id) ids.add(a.device_id);
+    });
+    return Array.from(ids).sort();
+  }, [fleetRows, alerts]);
+
+  const activeAlertCount = useMemo(
+    () => alerts.filter((a) => a.status === 'Active').length,
+    [alerts]
+  );
+
   const filteredAlerts = useMemo(
     () =>
-      alerts.filter((a) =>
-        statusFilter === 'ALL' ? true : a.status === statusFilter
-      ),
-    [alerts, statusFilter]
+      alerts.filter((a) => {
+        if (statusFilter !== 'ALL' && a.status !== statusFilter) return false;
+        if (vehicleFilter !== 'ALL' && a.device_id !== vehicleFilter) return false;
+        if (severityFilter !== 'ALL' && a.severity !== severityFilter) return false;
+        if (dateFilter && getAlertDateStr(a) !== dateFilter) return false;
+        return true;
+      }),
+    [alerts, statusFilter, vehicleFilter, severityFilter, dateFilter]
+  );
+
+  const filteredActiveIds = useMemo(
+    () => filteredAlerts.filter((a) => a.status === 'Active').map((a) => a.alert_id),
+    [filteredAlerts]
+  );
+  const filteredUnresolvedIds = useMemo(
+    () => filteredAlerts.filter((a) => a.status !== 'Resolved').map((a) => a.alert_id),
+    [filteredAlerts]
   );
 
   if (!open) return null;
@@ -511,6 +611,22 @@ export const OperationsDrawer: React.FC<OperationsDrawerProps> = ({
     }
   };
 
+  const handleBulkStatus = async (ids: string[], next: AlertStatus) => {
+    if (!onBulkUpdateAlertStatus || ids.length === 0) return;
+    setBulkBusy(true);
+    try {
+      await onBulkUpdateAlertStatus(ids, next);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const hasCustomFilter =
+    statusFilter !== 'Active' ||
+    vehicleFilter !== 'ALL' ||
+    severityFilter !== 'ALL' ||
+    Boolean(dateFilter);
+
   return (
     <div
       className="fixed inset-0 z-50 flex justify-end bg-slate-900/35 backdrop-blur-xs"
@@ -519,34 +635,34 @@ export const OperationsDrawer: React.FC<OperationsDrawerProps> = ({
       aria-label="Fleet Alerts and Mobile Push Notifications"
     >
       <div className="flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
-          <div className="flex items-center gap-4">
-            <h2 className="font-display text-base font-bold text-slate-900">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            <h2 className="font-display text-base font-bold text-slate-900 whitespace-nowrap">
               Operations Console
             </h2>
             <div className="flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
               <button
                 type="button"
                 onClick={() => setTab('alerts')}
-                className={`rounded-md px-3 py-1 font-medium transition-colors cursor-pointer ${
+                className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   tab === 'alerts'
                     ? 'bg-blue-600 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Alerts ({alerts.filter((a) => a.status === 'Active').length})
+                Alerts ({activeAlertCount})
               </button>
               <button
                 type="button"
                 onClick={() => setTab('mobile_alerts')}
-                className={`rounded-md px-3 py-1 font-medium transition-colors cursor-pointer flex items-center gap-1.5 ${
+                className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
                   tab === 'mobile_alerts'
                     ? 'bg-blue-600 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Smartphone className="h-3.5 w-3.5" />
-                Mobile Push Alerts ({mobiles.length})
+                Mobile Push ({mobiles.length})
               </button>
             </div>
           </div>
@@ -555,42 +671,136 @@ export const OperationsDrawer: React.FC<OperationsDrawerProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close console drawer"
-            className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+            className="shrink-0 rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className="flex-1 overflow-y-auto p-5">
           {tab === 'alerts' ? (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-slate-600">
-                  {filteredAlerts.length} incidents across {fleetRows.length} vehicles
-                </span>
+            <div className="space-y-3.5">
+              {/* Multi-Filter Bar: Vehicle, Date, Status, Severity */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <select
+                  value={vehicleFilter}
+                  onChange={(e) => setVehicleFilter(e.target.value)}
+                  aria-label="Filter alerts by vehicle"
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800 cursor-pointer"
+                >
+                  <option value="ALL">All Vehicles</option>
+                  {vehicleOptions.map((id) => (
+                    <option key={id} value={id}>
+                      {id}
+                    </option>
+                  ))}
+                </select>
+
+                <input
+                  type="date"
+                  value={dateFilter}
+                  onChange={(e) => setDateFilter(e.target.value)}
+                  aria-label="Filter alerts by date"
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 font-mono text-[11px] text-slate-800 cursor-pointer"
+                />
+
                 <select
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
                   aria-label="Filter alerts by status"
-                  className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-800 cursor-pointer"
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800 cursor-pointer"
                 >
-                  <option value="ALL">All Statuses</option>
-                  <option value="Active">Active</option>
+                  <option value="Active">Active ({activeAlertCount})</option>
                   <option value="Acknowledged">Acknowledged</option>
                   <option value="Resolved">Resolved</option>
+                  <option value="ALL">All Statuses ({alerts.length})</option>
                 </select>
+
+                <select
+                  value={severityFilter}
+                  onChange={(e) => setSeverityFilter(e.target.value)}
+                  aria-label="Filter alerts by severity"
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800 cursor-pointer"
+                >
+                  <option value="ALL">All Severities</option>
+                  <option value="CRITICAL">CRITICAL</option>
+                  <option value="HIGH">HIGH</option>
+                  <option value="MODERATE">MODERATE</option>
+                  <option value="INFO">INFO</option>
+                </select>
+              </div>
+
+              {/* Count Summary + Bulk Actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 text-slate-600">
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                    {filteredAlerts.length} shown
+                  </span>
+                  <span className="text-slate-400">·</span>
+                  <span>
+                    {activeAlertCount} active / {alerts.length} total
+                  </span>
+                  {hasCustomFilter && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStatusFilter('Active');
+                        setVehicleFilter('ALL');
+                        setSeverityFilter('ALL');
+                        setDateFilter('');
+                      }}
+                      className="text-blue-600 hover:underline font-medium cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+
+                {onBulkUpdateAlertStatus && filteredUnresolvedIds.length > 0 && (
+                  <div className="flex items-center gap-1.5">
+                    {filteredActiveIds.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={bulkBusy}
+                        onClick={() => handleBulkStatus(filteredActiveIds, 'Acknowledged')}
+                        className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                      >
+                        <Check className="h-3 w-3" /> Ack All ({filteredActiveIds.length})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={bulkBusy}
+                      onClick={() => handleBulkStatus(filteredUnresolvedIds, 'Resolved')}
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-3 w-3" /> Resolve All ({filteredUnresolvedIds.length})
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-slate-50/70">
                 {filteredAlerts.length === 0 ? (
                   <div className="p-8 text-center text-xs text-slate-500">
-                    No active or historical alerts matching filter.
+                    No alerts matching the selected vehicle, date, or status filter.
                   </div>
                 ) : (
-                  filteredAlerts.map((alert) => (
+                  filteredAlerts.map((alert) => {
+                    const alertDate = getAlertDateStr(alert);
+                    const cleanMsg = alert.message.replace(/\bat In Transit\b/gi, 'while in transit');
+                    const cleanAi = alert.ai_analysis.replace(/\bat In Transit\b/gi, 'while in transit');
+                    const visual = getAlertVisual(alert.alert_type, alert.severity);
+                    return (
                     <div key={alert.alert_id} className="p-4 space-y-2">
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <div className="flex items-center gap-2 font-mono">
+                        <div className="flex items-center gap-2 font-mono min-w-0">
+                          <span
+                            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${visual.badgeClass}`}
+                            title={alert.alert_type}
+                          >
+                            {visual.icon}
+                          </span>
                           <span
                             className={`font-semibold ${
                               alert.severity === 'CRITICAL'
@@ -614,17 +824,17 @@ export const OperationsDrawer: React.FC<OperationsDrawerProps> = ({
                             {alert.device_id}
                           </button>
                           <span className="text-slate-400">·</span>
-                          <span className="text-slate-800 font-sans font-medium">
+                          <span className="text-slate-800 font-sans font-medium truncate">
                             {alert.alert_type}
                           </span>
                         </div>
-                        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                          {alert.time_str}
+                        <span className="font-mono text-[11px] text-slate-500 tabular-nums shrink-0">
+                          {alertDate ? `${alertDate} · ${alert.time_str}` : alert.time_str}
                         </span>
                       </div>
 
-                      <p className="text-sm text-slate-900 font-medium">{alert.message}</p>
-                      <p className="text-xs text-slate-600">{alert.ai_analysis}</p>
+                      <p className="text-sm text-slate-900 font-medium">{cleanMsg}</p>
+                      {cleanAi && <p className="text-xs text-slate-600">{cleanAi}</p>}
 
                       <div className="flex items-center justify-between pt-1">
                         <span className="font-mono text-[11px] text-slate-500">
@@ -654,7 +864,8 @@ export const OperationsDrawer: React.FC<OperationsDrawerProps> = ({
                         </div>
                       </div>
                     </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -720,35 +931,33 @@ export const OperationsDrawer: React.FC<OperationsDrawerProps> = ({
                 </div>
               )}
 
-              {/* QR Code to Pair Physical Mobile Phone (Shown on PC/Desktop only) */}
+              {/* Dynamic Mobile Pairing Guide (No third-party URL leakage) */}
               {typeof navigator !== 'undefined' && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) && (
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
                   <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
                     <Smartphone className="h-4 w-4 text-slate-700" />
-                    <span>How to Get Alerts on Your Physical Mobile Phone:</span>
+                    <span>Pair Your Physical Mobile Phone (Wi-Fi or Public HTTPS):</span>
                   </div>
-                  <div className="flex flex-col sm:flex-row items-center gap-4">
-                    <div className="shrink-0 bg-white p-2 rounded-lg border border-slate-200 shadow-2xs">
-                      <img
-                        src={`https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=${encodeURIComponent(typeof window !== 'undefined' ? window.location.origin : 'https://tipper-compost-fantasize.ngrok-free.dev')}`}
-                        alt="Scan to open on mobile"
-                        className="w-24 h-24"
-                      />
-                    </div>
-                    <div className="text-xs text-slate-800 space-y-1.5 leading-relaxed">
-                      <p className="font-semibold text-slate-900">
-                        1. Open your mobile phone camera and scan this QR code.
-                      </p>
-                      <p>
-                        2. When the dashboard opens in your phone's Chrome or Safari, tap <strong>Alerts</strong> &rarr; <strong>Mobile Push Alerts</strong>.
-                      </p>
-                      <p>
-                        3. Tap <strong>"Enable Lock-Screen Alerts on This Phone"</strong> and select <strong>"Allow"</strong>.
-                      </p>
-                      <p className="text-[11px] text-emerald-800 font-medium pt-0.5">
-                        Your phone hardware will be paired to receive alarms whenever GW-001 has a temperature excursion or door breach.
-                      </p>
-                    </div>
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
+                    <span className="truncate font-mono text-[11px] text-slate-700 flex-1">
+                      {typeof window !== 'undefined' ? window.location.origin : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof window !== 'undefined' && navigator.clipboard) {
+                          navigator.clipboard.writeText(window.location.origin).catch(() => {});
+                          setTestResult('Dashboard link copied — open it on your phone browser (HTTPS required for lock-screen push).');
+                        }
+                      }}
+                      className="rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800 cursor-pointer shrink-0"
+                    >
+                      Copy Link
+                    </button>
+                  </div>
+                  <div className="text-xs text-slate-700 space-y-1 leading-relaxed">
+                    <p>1. Open this link in your phone&apos;s Chrome or Safari, then tap <strong>Alerts &rarr; Mobile Push Alerts</strong>.</p>
+                    <p>2. Tap <strong>&ldquo;Enable Lock-Screen Alerts on This Device&rdquo;</strong> and select <strong>Allow</strong>.</p>
                   </div>
                 </div>
               )}

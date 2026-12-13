@@ -128,6 +128,14 @@ class ColdChainDatabase(DevicesRepoMixin, TripsRepoMixin, AlertsRepoMixin):
                         );
                     """)
                     conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(160);")
+                    conn.execute("ALTER TABLE telemetry_logs ADD COLUMN IF NOT EXISTS co2_ppm DOUBLE PRECISION;")
+                    conn.execute("ALTER TABLE telemetry_logs ADD COLUMN IF NOT EXISTS voc_alcohol DOUBLE PRECISION;")
+                    conn.execute("ALTER TABLE device_latest_state ADD COLUMN IF NOT EXISTS co2_ppm DOUBLE PRECISION;")
+                    conn.execute("ALTER TABLE device_latest_state ADD COLUMN IF NOT EXISTS voc_alcohol DOUBLE PRECISION;")
+                    conn.execute("ALTER TABLE devices ADD COLUMN IF NOT EXISTS reefer_class VARCHAR(32) NOT NULL DEFAULT 'HEAVY_TRAILER';")
+                    conn.execute("ALTER TABLE devices ADD COLUMN IF NOT EXISTS fuel_mode VARCHAR(16) NOT NULL DEFAULT 'DIESEL_LPH';")
+                    conn.execute("ALTER TABLE devices ADD COLUMN IF NOT EXISTS fuel_rate DOUBLE PRECISION NOT NULL DEFAULT 2.5;")
+                    conn.execute("ALTER TABLE devices ADD COLUMN IF NOT EXISTS tariff_inr DOUBLE PRECISION NOT NULL DEFAULT 95.0;")
                     conn.commit()
             return
 
@@ -156,6 +164,8 @@ class ColdChainDatabase(DevicesRepoMixin, TripsRepoMixin, AlertsRepoMixin):
                 cargo_temp_c REAL,
                 ambient_temp_c REAL,
                 humidity_pct REAL,
+                co2_ppm REAL,
+                voc_alcohol REAL,
                 lat REAL,
                 lng REAL,
                 altitude_m REAL,
@@ -197,6 +207,8 @@ class ColdChainDatabase(DevicesRepoMixin, TripsRepoMixin, AlertsRepoMixin):
                 cargo_temp_c REAL,
                 ambient_temp_c REAL,
                 humidity_pct REAL,
+                co2_ppm REAL,
+                voc_alcohol REAL,
                 lat REAL,
                 lng REAL,
                 altitude_m REAL,
@@ -364,6 +376,20 @@ class ColdChainDatabase(DevicesRepoMixin, TripsRepoMixin, AlertsRepoMixin):
                 d_cols = [r["name"] for r in conn.execute("PRAGMA table_info(devices)").fetchall()]
                 if "owner_username" not in d_cols:
                     conn.execute("ALTER TABLE devices ADD COLUMN owner_username TEXT;")
+                if "reefer_class" not in d_cols:
+                    conn.execute("ALTER TABLE devices ADD COLUMN reefer_class TEXT DEFAULT 'HEAVY_TRAILER';")
+                if "fuel_mode" not in d_cols:
+                    conn.execute("ALTER TABLE devices ADD COLUMN fuel_mode TEXT DEFAULT 'DIESEL_LPH';")
+                if "fuel_rate" not in d_cols:
+                    conn.execute("ALTER TABLE devices ADD COLUMN fuel_rate REAL DEFAULT 2.5;")
+                if "tariff_inr" not in d_cols:
+                    conn.execute("ALTER TABLE devices ADD COLUMN tariff_inr REAL DEFAULT 95.0;")
+                for tbl in ("telemetry_logs", "device_latest_state"):
+                    t_cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()]
+                    if "co2_ppm" not in t_cols:
+                        conn.execute(f"ALTER TABLE {tbl} ADD COLUMN co2_ppm REAL;")
+                    if "voc_alcohol" not in t_cols:
+                        conn.execute(f"ALTER TABLE {tbl} ADD COLUMN voc_alcohol REAL;")
             conn.execute(
                 "UPDATE devices SET owner_username = ? WHERE owner_username IS NULL OR owner_username = ''",
                 (admin_owner,),
@@ -435,14 +461,15 @@ class ColdChainDatabase(DevicesRepoMixin, TripsRepoMixin, AlertsRepoMixin):
             conn.execute("""
                 INSERT INTO telemetry_logs (
                     seq, device_id, node_id, recorded_at_ms, cargo_temp_c, ambient_temp_c,
-                    humidity_pct, lat, lng, altitude_m, speed_kmh, heading_deg, satellites,
+                    humidity_pct, co2_ppm, voc_alcohol, lat, lng, altitude_m, speed_kmh, heading_deg, satellites,
                     location_accuracy_m, network_rssi_dbm, lte_csq, node_rssi_dbm,
                     node_connected, door_status, tamper, battery_pct, compressor_active,
                     distance_km, address, sub_area, geofence_name, geofence_inside
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 point["seq"], point["device_id"], point["node_id"], point["recorded_at_ms"],
                 point["cargo_temp_c"], point["ambient_temp_c"], point["humidity_pct"],
+                point.get("co2_ppm"), point.get("voc_alcohol"),
                 point["lat"], point["lng"], point.get("altitude_m", 542), point["speed_kmh"],
                 point["heading_deg"], point.get("satellites", 12), point.get("location_accuracy_m", 2.8),
                 point["network_rssi_dbm"], point["lte_csq"],
@@ -457,18 +484,21 @@ class ColdChainDatabase(DevicesRepoMixin, TripsRepoMixin, AlertsRepoMixin):
             conn.execute("""
                 INSERT INTO device_latest_state (
                     device_id, seq, recorded_at_ms, cargo_temp_c, ambient_temp_c, humidity_pct,
+                    co2_ppm, voc_alcohol,
                     lat, lng, altitude_m, speed_kmh, heading_deg, satellites, location_accuracy_m,
                     network_rssi_dbm, lte_csq, node_rssi_dbm, node_connected, door_status, tamper,
                     battery_pct, compressor_active, distance_km, address, sub_area,
                     geofence_name, geofence_inside, predicted_temp_30m_c, excursion_risk_pct,
                     health_score, history_temps_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(device_id) DO UPDATE SET
                     seq = excluded.seq,
                     recorded_at_ms = excluded.recorded_at_ms,
                     cargo_temp_c = excluded.cargo_temp_c,
                     ambient_temp_c = excluded.ambient_temp_c,
                     humidity_pct = excluded.humidity_pct,
+                    co2_ppm = excluded.co2_ppm,
+                    voc_alcohol = excluded.voc_alcohol,
                     lat = excluded.lat,
                     lng = excluded.lng,
                     altitude_m = excluded.altitude_m,
@@ -496,6 +526,7 @@ class ColdChainDatabase(DevicesRepoMixin, TripsRepoMixin, AlertsRepoMixin):
             """, (
                 point["device_id"], point["seq"], point["recorded_at_ms"],
                 point["cargo_temp_c"], point["ambient_temp_c"], point["humidity_pct"],
+                point.get("co2_ppm"), point.get("voc_alcohol"),
                 point["lat"], point["lng"], point.get("altitude_m", 542), point["speed_kmh"],
                 point["heading_deg"], point.get("satellites", 12), point.get("location_accuracy_m", 2.8),
                 point["network_rssi_dbm"], point["lte_csq"],
@@ -534,10 +565,10 @@ class ColdChainDatabase(DevicesRepoMixin, TripsRepoMixin, AlertsRepoMixin):
         with self.get_connection() as conn:
             cursor = conn.execute(f"""
                 SELECT
-                    d.device_id, d.node_id, d.vehicle_name, d.cargo_type, d.target_min_c, d.target_max_c,
+                    d.device_id, d.node_id, d.imei, d.vehicle_name, d.cargo_type, d.target_min_c, d.target_max_c,
                     d.owner_username,
                     s.seq, s.recorded_at_ms, s.cargo_temp_c, s.ambient_temp_c, s.lat, s.lng,
-                    s.speed_kmh, s.heading_deg, s.network_rssi_dbm, s.door_status, s.tamper,
+                    s.speed_kmh, s.heading_deg, s.location_accuracy_m, s.network_rssi_dbm, s.door_status, s.tamper,
                     s.compressor_active, s.distance_km, s.address, s.geofence_name,
                     s.predicted_temp_30m_c, s.excursion_risk_pct, s.health_score, s.history_temps_json,
                     s.node_connected, s.node_rssi_dbm
@@ -622,6 +653,8 @@ class ColdChainDatabase(DevicesRepoMixin, TripsRepoMixin, AlertsRepoMixin):
             result.append({
                 "device_id": str(r["device_id"]),
                 "node_id": str(r["node_id"]),
+                "imei": str(r["imei"]) if r.get("imei") else None,
+                "location_accuracy_m": float(r["location_accuracy_m"]) if r.get("location_accuracy_m") is not None else None,
                 "vehicle_name": str(r["vehicle_name"]),
                 "cargo_type": str(r["cargo_type"]),
                 "current_temp_c": temp,
@@ -826,6 +859,7 @@ class ColdChainDatabase(DevicesRepoMixin, TripsRepoMixin, AlertsRepoMixin):
         sql = f"""
             SELECT
                 seq, device_id, node_id, recorded_at_ms, cargo_temp_c, ambient_temp_c, humidity_pct,
+                co2_ppm, voc_alcohol,
                 lat, lng, altitude_m, speed_kmh, heading_deg, satellites, location_accuracy_m,
                 network_rssi_dbm, lte_csq, node_rssi_dbm, node_connected, door_status, tamper,
                 battery_pct, compressor_active, distance_km, address, sub_area, geofence_name, geofence_inside
@@ -851,6 +885,8 @@ class ColdChainDatabase(DevicesRepoMixin, TripsRepoMixin, AlertsRepoMixin):
                 "cargo_temp_c": float(r["cargo_temp_c"]) if r.get("cargo_temp_c") is not None else None,
                 "ambient_temp_c": float(r["ambient_temp_c"]) if r.get("ambient_temp_c") is not None else None,
                 "humidity_pct": float(r["humidity_pct"]) if r.get("humidity_pct") is not None else None,
+                "co2_ppm": float(r["co2_ppm"]) if r.get("co2_ppm") is not None else None,
+                "voc_alcohol": float(r["voc_alcohol"]) if r.get("voc_alcohol") is not None else None,
                 "lat": float(r["lat"]) if r.get("lat") is not None else None,
                 "lng": float(r["lng"]) if r.get("lng") is not None else None,
                 "altitude_m": float(r["altitude_m"]) if r.get("altitude_m") is not None else None,
@@ -891,6 +927,8 @@ class ColdChainDatabase(DevicesRepoMixin, TripsRepoMixin, AlertsRepoMixin):
                     "cargo_temp_c": float(r["cargo_temp_c"]) if r.get("cargo_temp_c") is not None else None,
                     "ambient_temp_c": float(r["ambient_temp_c"]) if r.get("ambient_temp_c") is not None else None,
                     "humidity_pct": float(r["humidity_pct"]) if r.get("humidity_pct") is not None else None,
+                    "co2_ppm": float(r["co2_ppm"]) if r.get("co2_ppm") is not None else None,
+                    "voc_alcohol": float(r["voc_alcohol"]) if r.get("voc_alcohol") is not None else None,
                     "lat": float(r["lat"]) if r.get("lat") is not None else None,
                     "lng": float(r["lng"]) if r.get("lng") is not None else None,
                     "altitude_m": float(r["altitude_m"]) if r.get("altitude_m") is not None else None,

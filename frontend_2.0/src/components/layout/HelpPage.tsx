@@ -1,10 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowRight, Search } from 'lucide-react';
-import type { FleetTableRow, ModuleId } from '../shared/types';
+import type { FleetTableRow, ModuleId } from '../../shared/types';
 import {
   TRANSPORT_THERMAL_STANDARDS,
   evaluateVehicleThermalFlow,
-} from '../utils/thermalFlow';
+} from '../../utils/thermalFlow';
 import { CargoHeroBanner, VehicleCargoBadge } from './CargoShell';
 
 interface HelpPageProps {
@@ -263,7 +263,75 @@ export const HelpPage: React.FC<HelpPageProps> = ({
             Excellent (≥ -70 dBm) · Good (-71 to -82 dBm) · Fair (-83 to -92 dBm) · Weak (&lt; -92 dBm)
           </div>
           <div className="font-mono text-slate-500">
-            Data retention: SQLite WAL indexed archive accessible anytime
+            Data retention: PostgreSQL indexed archive accessible anytime
+          </div>
+        </div>
+      </section>
+
+      {/* AI & Cold-Chain Intelligence Modules Guide */}
+      <section className="surface-panel rounded-xl p-6 space-y-4">
+        <div>
+          <h2 className="font-display text-lg font-semibold text-slate-900">
+            ColdChain AI, Physics &amp; Efficiency Guide
+          </h2>
+          <p className="text-xs text-slate-500">
+            How TracX turns raw telemetry, weather forecasts, and gas sensors into actionable dispatch decisions
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 text-xs">
+          <div className="surface-row rounded-lg p-4 space-y-1.5">
+            <div className="font-display text-sm font-semibold text-violet-700">
+              Est. Product Core Temp (Thermal Lag)
+            </div>
+            <p className="text-slate-600 leading-relaxed">
+              Uses Newton&apos;s Law of Cooling calibrated per cargo mass (e.g., τ=50m for gel-pack vaccines, τ=35m for fresh meat) to separate brief door-open air spikes from true product core warming.
+            </p>
+          </div>
+
+          <div className="surface-row rounded-lg p-4 space-y-1.5">
+            <div className="font-display text-sm font-semibold text-emerald-700">
+              Dynamic Remaining Shelf-Life (FEFO / GDP)
+            </div>
+            <p className="text-slate-600 leading-relaxed">
+              Combines excursion degree-minutes, core breaches, and optional MG811 CO₂ + TGS2602 VOC spoilage gas readings to rank perishable loads for FEFO dispatch or pharma QA review.
+            </p>
+          </div>
+
+          <div className="surface-row rounded-lg p-4 space-y-1.5">
+            <div className="font-display text-sm font-semibold text-amber-700">
+              Ambient Weather &amp; Pre-Cool Advisor
+            </div>
+            <p className="text-slate-600 leading-relaxed">
+              Fetches 6-hour route ambient forecasts (Open-Meteo) and combines them with each box&apos;s measured insulation leak slope to recommend pre-cool setpoints before afternoon heat peaks.
+            </p>
+          </div>
+
+          <div className="surface-row rounded-lg p-4 space-y-1.5">
+            <div className="font-display text-sm font-semibold text-slate-900">
+              Diesel / Electric Efficiency &amp; Waste (₹)
+            </div>
+            <p className="text-slate-600 leading-relaxed">
+              Infers or measures compressor duty cycle % per vehicle class (Mini Van 1.0 L/hr, LCV 1.8 L/hr, Heavy Trailer 2.5 L/hr, or Electric 3.5 kW) and quantifies preventable door &amp; seal waste in ₹.
+            </p>
+          </div>
+
+          <div className="surface-row rounded-lg p-4 space-y-1.5">
+            <div className="font-display text-sm font-semibold text-rose-700">
+              Driver-First Escalation Tiers
+            </div>
+            <p className="text-slate-600 leading-relaxed">
+              Triggers in-cab GPIO buzzer/LED immediately at T+0m (DOOR_OPEN &gt; 3m or power fault), escalates to Shift Supervisor at T+5m and Ops Management at T+15m, and auto-cancels after 2 normal packets.
+            </p>
+          </div>
+
+          <div className="surface-row rounded-lg p-4 space-y-1.5">
+            <div className="font-display text-sm font-semibold text-blue-700">
+              Dock &amp; Fleet Seal Benchmarking
+            </div>
+            <p className="text-slate-600 leading-relaxed">
+              Aggregates trip halts and insulation drift across the fleet on the Trips page to highlight high-dwell loading docks and vehicles needing door gasket maintenance.
+            </p>
           </div>
         </div>
       </section>

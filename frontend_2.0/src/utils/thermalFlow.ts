@@ -1,4 +1,5 @@
 import type { FleetTableRow } from '../shared/types';
+import { formatDurationCompact } from './formatters';
 
 export type ThermalFlowStage = 'OPTIMAL' | 'WARNING' | 'CRITICAL' | 'OFFLINE';
 
@@ -155,7 +156,7 @@ export function evaluateVehicleThermalFlow(row: FleetTableRow): ThermalFlowEvalu
       warningLowC: warningLow,
       criticalHighC: criticalHigh,
       criticalLowC: criticalLow,
-      reason: `Gateway silent for ${row.packet_age_sec}s; last known chamber temp ${row.current_temp_c !== null && row.current_temp_c !== undefined ? row.current_temp_c.toFixed(2) + '°C' : '--.-°C'}.`,
+      reason: `Gateway silent for ${formatDurationCompact(row.packet_age_sec)}; last known chamber temp ${row.current_temp_c !== null && row.current_temp_c !== undefined ? row.current_temp_c.toFixed(2) + '°C' : '--.-°C'}.`,
       mitigation: 'Check 4G LTE modem heartbeat and recover buffered flash packets on reconnect.',
     };
   }

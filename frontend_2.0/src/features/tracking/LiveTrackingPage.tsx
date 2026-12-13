@@ -7,17 +7,17 @@ import type {
   GeofenceRecord,
   ModuleId,
   TelemetryPoint,
-} from '../shared/types';
-import { getVehicleCargoProfile, type VehicleBodyType } from '../utils/vehicleCargo';
+} from '../../shared/types';
+import { getVehicleCargoProfile, type VehicleBodyType } from '../../utils/vehicleCargo';
 import { LiveFleetMap } from './LiveFleetMap';
-import { Viewport3D } from './LazyViewport3D';
-import type { StreetViewSyncContext } from '../utils/mapHelpers';
+import { Viewport3D } from '../../components/three/LazyViewport3D';
+import type { StreetViewSyncContext } from '../../utils/mapHelpers';
 import {
   CargoHeroBanner,
   SignalStrengthDisplay,
   VehicleCargoBadge,
   VehicleSilhouetteSvg,
-} from './CargoShell';
+} from '../../components/layout/CargoShell';
 
 interface LiveTrackingPageProps {
   overview: FleetOverviewPayload;
@@ -114,6 +114,8 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
     return {
       callsign: focused.device_id,
       temperatureC: temp,
+      targetMinC: minT,
+      targetMaxC: maxT,
       tempBand: tempBand as 'optimal' | 'above_critical' | 'below_critical',
       doorState: (focused.security === 'OPEN' ? 'open' : 'closed') as 'open' | 'closed',
       compressorActive: focused.compressor_active ?? true,
@@ -150,38 +152,38 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
   return (
     <div className="space-y-6">
       <CargoHeroBanner moduleId="live-tracking">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-          <div className="max-w-2xl">
-            <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="min-w-0">
+            <h1 className="font-display text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
               Live Fleet Tracking
             </h1>
-            <p className="mt-1.5 text-sm text-slate-600">
-              Real-time GPS coordinates, distinct vehicle shapes with cargo item badges, chamber temperature, and 4G signal strength.
+            <p className="mt-0.5 text-xs sm:text-sm text-slate-600">
+              Real-time GPS coordinates, vehicle cargo profiles, chamber temperature, and 4G signal strength.
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-6 border-t border-slate-200/80 pt-4 sm:grid-cols-4 lg:border-t-0 lg:pt-0">
-            <div>
-              <div className="text-xs font-medium text-slate-500">Active Fleet</div>
-              <div className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:flex lg:items-center lg:gap-3 shrink-0">
+            <div className="rounded-lg border border-slate-200/80 bg-white/80 px-3.5 py-2">
+              <div className="text-[11px] font-medium text-slate-500">Active Fleet</div>
+              <div className="font-mono text-lg font-bold text-slate-900 tabular-nums">
                 {kpis.total_vehicles}
               </div>
             </div>
-            <div>
-              <div className="text-xs font-medium text-slate-500">In Transit</div>
-              <div className="mt-1 font-mono text-2xl font-bold text-blue-600 tabular-nums">
+            <div className="rounded-lg border border-blue-200/80 bg-white/80 px-3.5 py-2">
+              <div className="text-[11px] font-medium text-slate-500">In Transit</div>
+              <div className="font-mono text-lg font-bold text-blue-600 tabular-nums">
                 {kpis.in_transit}
               </div>
             </div>
-            <div>
-              <div className="text-xs font-medium text-slate-500">At stop</div>
-              <div className="mt-1 font-mono text-2xl font-bold text-amber-600 tabular-nums">
+            <div className="rounded-lg border border-amber-200/80 bg-white/80 px-3.5 py-2">
+              <div className="text-[11px] font-medium text-slate-500">At Stop</div>
+              <div className="font-mono text-lg font-bold text-amber-600 tabular-nums">
                 {kpis.at_stop}
               </div>
             </div>
-            <div>
-              <div className="text-xs font-medium text-slate-500">Offline</div>
-              <div className="mt-1 font-mono text-2xl font-bold text-rose-600 tabular-nums">
+            <div className="rounded-lg border border-rose-200/80 bg-white/80 px-3.5 py-2">
+              <div className="text-[11px] font-medium text-slate-500">Offline</div>
+              <div className="font-mono text-lg font-bold text-rose-600 tabular-nums">
                 {kpis.offline}
               </div>
             </div>
@@ -189,7 +191,7 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
         </div>
       </CargoHeroBanner>
 
-      <section className="grid grid-cols-1 gap-6 xl:grid-cols-12 items-stretch">
+      <section className="grid grid-cols-1 gap-5 xl:grid-cols-12 items-stretch">
         {/* Interactive Street & Satellite Map */}
         <div className="surface-panel rounded-xl p-5 xl:col-span-8 flex flex-col justify-between gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -286,7 +288,7 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
               onSelectDevice={onSelectDevice}
               geofences={geofences}
               liveHistory={liveHistory}
-              heightClass="h-[415px]"
+              heightClass="h-[320px] sm:h-[420px] lg:h-[520px] xl:h-[560px]"
               preferStreetView={viewMode === 'streetview'}
               onStreetViewChange={setStreetViewContext}
               onOpen3DView={() => {
@@ -300,7 +302,7 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
             <Viewport3D
               mode="live"
               telemetry={liveTelemetry}
-              heightClass="h-[415px]"
+              heightClass="h-[320px] sm:h-[420px] lg:h-[520px] xl:h-[560px]"
               onBackToStreetView={() => {
                 setPrefer3D360(false);
                 setViewMode('streetview');
@@ -351,7 +353,7 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
                   onSelectDevice={onSelectDevice}
                   geofences={geofences}
                   liveHistory={liveHistory}
-                  heightClass="h-[415px]"
+                  heightClass="h-[300px] sm:h-[380px] lg:h-[480px]"
                   preferStreetView={splitSubMode === 'streetview-3d'}
                   onStreetViewChange={setStreetViewContext}
                   onOpen3DView={() => {
@@ -362,7 +364,7 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
                 <Viewport3D
                   mode="live"
                   telemetry={liveTelemetry}
-                  heightClass="h-[415px]"
+                  heightClass="h-[260px] sm:h-[340px] lg:h-[415px]"
                   onBackToStreetView={() => {
                     setPrefer3D360(false);
                     setViewMode('streetview');
@@ -403,7 +405,7 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
                   <span className="font-semibold text-slate-900">
                     {focused.vehicle_name}
                   </span>
-                  {focused.device_id === 'GW-001' && (
+                  {!focused.device_id.startsWith('SIM-') && focused.connectivity === 'ONLINE' && (
                     <span className="inline-flex items-center gap-1 rounded bg-cyan-100 px-2 py-0.5 text-[10px] font-bold text-cyan-800 border border-cyan-300 shadow-2xs">
                       <span className="h-1.5 w-1.5 rounded-full bg-cyan-600"></span>
                       REAL PHYSICAL TRACKER (Quectel EC200U)
@@ -434,8 +436,17 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
                       </span>
                     );
                   })()}
-                  {focused.device_id === 'GW-001' && (
-                    <span className="text-cyan-700 font-semibold">IMEI: 860738070471994 · GPS Acc: ±20.4m</span>
+                  {(focused.imei || focused.location_accuracy_m != null) && (
+                    <span className="text-cyan-700 font-semibold">
+                      {[
+                        focused.imei ? `IMEI: ${focused.imei}` : '',
+                        focused.location_accuracy_m != null
+                          ? `GPS Acc: ±${Number(focused.location_accuracy_m).toFixed(1)}m`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
                   )}
                 </div>
               </div>
@@ -478,7 +489,7 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
             </p>
           </div>
 
-          <div className="divide-y divide-slate-900/10 flex-1 overflow-y-auto">
+          <div className="space-y-2 flex-1 overflow-y-auto pr-0.5 max-h-[560px]">
             {fleet_table.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
                 <p className="text-sm font-semibold text-slate-700">No devices are found</p>
@@ -496,7 +507,7 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
             ) : (
               fleet_table.map((row) => {
               const isSelected = row.device_id === selectedDeviceId;
-              const isReal = row.device_id === 'GW-001';
+              const isReal = !row.device_id.startsWith('SIM-');
               const hasTemp = row.current_temp_c !== null && row.current_temp_c !== undefined && !isNaN(row.current_temp_c);
               const tempVal = hasTemp ? row.current_temp_c : null;
               const tempColor =
@@ -511,9 +522,9 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
                   key={row.device_id}
                   type="button"
                   onClick={() => onSelectDevice(row.device_id)}
-                  className={`w-full px-3 py-2 text-left transition-colors cursor-pointer ${isSelected
-                      ? 'bg-sky-100/90 ring-1 ring-inset ring-blue-300 rounded-lg'
-                      : 'hover:bg-sky-50/70'
+                  className={`w-full rounded-lg border px-3.5 py-3 text-left transition-colors cursor-pointer ${isSelected
+                      ? 'border-blue-400 bg-sky-100/90 shadow-2xs'
+                      : 'border-slate-200/70 bg-white/60 hover:bg-sky-50/80 hover:border-sky-200'
                     }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -544,8 +555,8 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
                     )}
                   </div>
 
-                  <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-700">
-                    <div className="flex items-center gap-1.5 truncate max-w-[170px]">
+                  <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-700">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
                       <span className="truncate">{row.address || 'Awaiting GPS Fix'}</span>
                       {(() => {
                         const age = formatPacketAge(row.last_seen_ms, nowMs);

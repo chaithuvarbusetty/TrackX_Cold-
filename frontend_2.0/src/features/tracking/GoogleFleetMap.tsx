@@ -30,8 +30,8 @@ import type {
   TelemetryPoint,
   TripHalt,
   TripWaypoint,
-} from '../shared/types';
-import { getVehicleCargoProfile, type VehicleBodyType } from '../utils/vehicleCargo';
+} from '../../shared/types';
+import { getVehicleCargoProfile, type VehicleBodyType } from '../../utils/vehicleCargo';
 import {
   computeCorridorCenter,
   formatCompassDirection,
@@ -40,7 +40,7 @@ import {
   normalizeHeadingDeg,
   resolveStreetViewPosition,
   type StreetViewSyncContext,
-} from '../utils/mapHelpers';
+} from '../../utils/mapHelpers';
 
 export interface GoogleFleetMapProps {
   apiKey: string;
@@ -156,7 +156,7 @@ const VehicleAdvancedPin: React.FC<VehicleAdvancedPinProps> = ({
       ? ` · ${row.current_temp_c.toFixed(1)}°C`
       : '';
 
-  const isReal = row.device_id === 'GW-001';
+  const isReal = !row.device_id.startsWith('SIM-');
   if (row.lat == null || row.lng == null) return null;
   const latNum = Number(row.lat);
   const lngNum = Number(row.lng);

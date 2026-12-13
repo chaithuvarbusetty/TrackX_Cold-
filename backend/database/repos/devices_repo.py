@@ -10,6 +10,25 @@ from typing import Any, Dict, List, Optional
 from ..db_utils import FRONTEND_DB
 
 
+REEFER_PRESETS: Dict[str, tuple[str, float, float]] = {
+    "MINI_VAN": ("DIESEL_LPH", 1.0, 95.0),
+    "MEDIUM_LCV": ("DIESEL_LPH", 1.8, 95.0),
+    "HEAVY_TRAILER": ("DIESEL_LPH", 2.5, 95.0),
+    "ELECTRIC_REEFER": ("ELECTRIC_KWH", 3.5, 9.5),
+}
+
+
+def _resolve_reefer_config(data: Dict[str, Any]) -> tuple[str, str, float, float]:
+    r_class = str(data.get("reefer_class") or "HEAVY_TRAILER").strip().upper()
+    if r_class not in REEFER_PRESETS:
+        r_class = "HEAVY_TRAILER"
+    def_mode, def_rate, def_tariff = REEFER_PRESETS[r_class]
+    f_mode = str(data.get("fuel_mode") or def_mode).strip().upper()
+    f_rate = float(data["fuel_rate"]) if data.get("fuel_rate") is not None else def_rate
+    tariff = float(data["tariff_inr"]) if data.get("tariff_inr") is not None else def_tariff
+    return r_class, f_mode, f_rate, tariff
+
+
 class DevicesRepoMixin:
     def get_devices(self, owner_username: Optional[str] = None) -> List[Dict[str, Any]]:
         now = time.time()
@@ -73,15 +92,16 @@ class DevicesRepoMixin:
         imsi = f"404493400059{num}"
         route_id = 0
         owner_username = str(data.get("owner_username") or os.environ.get("ADMIN_USERNAME", "admin")).strip()
+        r_class, f_mode, f_rate, tariff = _resolve_reefer_config(data)
 
         with self.get_connection() as conn:
             conn.execute("""
                 INSERT INTO devices (
                     device_id, node_id, imei, imsi, vehicle_name, cargo_type,
                     target_min_c, target_max_c, sampling_interval_sec, route_id,
-                    owner_username, created_at_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (dev_id, node_id, imei, imsi, vehicle_name, cargo_type, target_min_c, target_max_c, sampling_interval_sec, route_id, owner_username, now_ms))
+                    owner_username, reefer_class, fuel_mode, fuel_rate, tariff_inr, created_at_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (dev_id, node_id, imei, imsi, vehicle_name, cargo_type, target_min_c, target_max_c, sampling_interval_sec, route_id, owner_username, r_class, f_mode, f_rate, tariff, now_ms))
 
             conn.execute("""
                 INSERT INTO device_latest_state (
@@ -113,6 +133,10 @@ class DevicesRepoMixin:
             "sampling_interval_sec": sampling_interval_sec,
             "route_id": route_id,
             "owner_username": owner_username,
+            "reefer_class": r_class,
+            "fuel_mode": f_mode,
+            "fuel_rate": f_rate,
+            "tariff_inr": tariff,
         }
 
     def delete_device(self, device_id: str) -> bool:
@@ -150,6 +174,20 @@ class DevicesRepoMixin:
         if "imei" in data and str(data["imei"]).strip():
             fields.append("imei = ?")
             params.append(str(data["imei"]).strip())
+        if "reefer_class" in data and data["reefer_class"]:
+            r_class, f_mode, f_rate, tariff = _resolve_reefer_config(data)
+            fields.extend(["reefer_class = ?", "fuel_mode = ?", "fuel_rate = ?", "tariff_inr = ?"])
+            params.extend([r_class, f_mode, f_rate, tariff])
+        else:
+            if "fuel_mode" in data and data["fuel_mode"]:
+                fields.append("fuel_mode = ?")
+                params.append(str(data["fuel_mode"]).strip().upper())
+            if "fuel_rate" in data and data["fuel_rate"] is not None:
+                fields.append("fuel_rate = ?")
+                params.append(float(data["fuel_rate"]))
+            if "tariff_inr" in data and data["tariff_inr"] is not None:
+                fields.append("tariff_inr = ?")
+                params.append(float(data["tariff_inr"]))
 
         if not fields:
             return self.get_device(device_id)

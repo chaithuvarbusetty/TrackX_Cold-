@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { TempTrendPoint, TemperatureForecast, TelemetryPoint } from '../shared/types';
+import type { TempTrendPoint, TemperatureForecast, TelemetryPoint } from '../../shared/types';
 
 /* 1. Inline Micro Sparkline */
 export const MiniSparkline: React.FC<{
@@ -37,8 +37,18 @@ export const MiniSparkline: React.FC<{
   );
 };
 
+function buildNiceTicks(minVal: number, maxVal: number, count = 5): number[] {
+  const span = Math.max(1, maxVal - minVal);
+  const step = span / (count - 1);
+  return Array.from({ length: count }, (_, i) => Number((minVal + i * step).toFixed(1)));
+}
+
 /* 2. 24-Hour Fleet Thermal Overview (Zero-Flicker Interactive SVG) */
-export const Temp24hChart: React.FC<{ data: TempTrendPoint[] }> = ({ data }) => {
+export const Temp24hChart: React.FC<{
+  data: TempTrendPoint[];
+  targetMinC?: number;
+  targetMaxC?: number;
+}> = ({ data, targetMinC = 2.0, targetMaxC = 8.0 }) => {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   if (!data || data.length === 0) {
@@ -51,20 +61,23 @@ export const Temp24hChart: React.FC<{ data: TempTrendPoint[] }> = ({ data }) => 
 
   const width = 620;
   const height = 210;
-  const padL = 38;
+  const padL = 40;
   const padR = 14;
   const padT = 16;
   const padB = 26;
   const innerW = width - padL - padR;
   const innerH = height - padT - padB;
 
-  const yMin = 0;
-  const yMax = Math.max(10.5, ...data.map((d) => d.max_temp_c + 0.8));
+  const dataMin = Math.min(...data.map((d) => d.min_temp_c), targetMinC);
+  const dataMax = Math.max(...data.map((d) => d.max_temp_c), targetMaxC);
+  const yMin = Math.floor((dataMin - 1.0) * 2) / 2;
+  const yMax = Math.ceil((dataMax + 1.0) * 2) / 2;
+  const yTicks = buildNiceTicks(yMin, yMax, 5);
 
   const xPos = (i: number) =>
     padL + (data.length === 1 ? innerW / 2 : (i / (data.length - 1)) * innerW);
   const yPos = (val: number) =>
-    padT + innerH - ((val - yMin) / (yMax - yMin)) * innerH;
+    padT + innerH - ((val - yMin) / Math.max(0.5, yMax - yMin)) * innerH;
 
   const avgLine = data
     .map((d, i) => `${xPos(i).toFixed(1)},${yPos(d.avg_temp_c).toFixed(1)}`)
@@ -81,8 +94,8 @@ export const Temp24hChart: React.FC<{ data: TempTrendPoint[] }> = ({ data }) => 
       }),
   ].join(' ');
 
-  const safeTop = yPos(8.0);
-  const safeBot = yPos(2.0);
+  const safeTop = yPos(targetMaxC);
+  const safeBot = yPos(targetMinC);
   const activePoint = hoverIdx !== null ? data[hoverIdx] : null;
 
   return (
@@ -120,7 +133,7 @@ export const Temp24hChart: React.FC<{ data: TempTrendPoint[] }> = ({ data }) => 
         />
 
         {/* Y Grid */}
-        {[2, 4, 6, 8, 10].map((tick) => {
+        {yTicks.map((tick) => {
           const y = yPos(tick);
           return (
             <g key={tick}>
@@ -137,7 +150,7 @@ export const Temp24hChart: React.FC<{ data: TempTrendPoint[] }> = ({ data }) => 
                 textAnchor="end"
                 className="fill-slate-600 text-[10px] font-mono"
               >
-                {tick}°
+                {tick.toFixed(0)}°
               </text>
             </g>
           );
@@ -218,6 +231,47 @@ export const Temp24hChart: React.FC<{ data: TempTrendPoint[] }> = ({ data }) => 
           <div className="text-slate-500">{activePoint.readings_count} packets rolled up</div>
         </div>
       )}
+
+      {/* Synchronized 24h Event Timeline Strip */}
+      <div className="mt-2 border-t border-slate-200/70 pt-2">
+        <div className="mb-1 flex items-center justify-between text-[11px] text-slate-500">
+          <span className="font-medium text-slate-700">24-Hour Band Timeline</span>
+          <div className="flex items-center gap-3">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-emerald-400" />
+              In-Band
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-amber-400" />
+              Near Limit
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-rose-500" />
+              Excursion
+            </span>
+          </div>
+        </div>
+        <div className="flex h-2.5 gap-[2px] overflow-hidden rounded-full bg-slate-100 p-[1px]">
+          {data.map((d, idx) => {
+            const isOut = d.max_temp_c > targetMaxC || d.min_temp_c < targetMinC;
+            const isNear =
+              !isOut && (d.max_temp_c >= targetMaxC - 0.8 || d.min_temp_c <= targetMinC + 0.6);
+            const segColor = isOut
+              ? 'bg-rose-500'
+              : isNear
+                ? 'bg-amber-400'
+                : 'bg-emerald-400/85';
+            return (
+              <div
+                key={`seg-${d.label}-${idx}`}
+                onMouseEnter={() => setHoverIdx(idx)}
+                title={`${d.label}: ${d.min_temp_c.toFixed(1)}°–${d.max_temp_c.toFixed(1)}°C (${d.readings_count} pkts)`}
+                className={`h-full flex-1 cursor-pointer transition-opacity hover:opacity-75 ${segColor}`}
+              />
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 };
@@ -225,11 +279,14 @@ export const Temp24hChart: React.FC<{ data: TempTrendPoint[] }> = ({ data }) => 
 /* 3. AI Predictive Thermal Curve (+15m / +30m / +60m) */
 export const AiForecastChart: React.FC<{
   recentTemps: number[];
+  productCoreSeries?: number[];
   forecast: TemperatureForecast;
   targetMaxC: number;
-}> = ({ recentTemps, forecast, targetMaxC }) => {
-  const fallbackTemp = forecast.current_temp_c != null ? forecast.current_temp_c : 29.0;
-  const actual: number[] = recentTemps.length > 0 ? recentTemps.slice(-8) : [fallbackTemp];
+  targetMinC?: number;
+}> = ({ recentTemps, productCoreSeries = [], forecast, targetMaxC, targetMinC = 2.0 }) => {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const fallbackTemp = forecast.current_temp_c != null ? forecast.current_temp_c : targetMinC;
+  const actual: number[] = recentTemps.length > 0 ? recentTemps.slice(-10) : [fallbackTemp];
   const projected: number[] = (forecast.baseline_ready
     ? [
         actual[actual.length - 1],
@@ -240,20 +297,27 @@ export const AiForecastChart: React.FC<{
     : [actual[actual.length - 1]]
   ).filter((v): v is number => v !== null && v !== undefined && !isNaN(Number(v)));
 
-  const allVals = [...actual, ...projected, targetMaxC, 2];
-  const minVal = Math.min(...allVals) - 0.8;
-  const maxVal = Math.max(...allVals) + 0.8;
+  const horizonSpreads = [0, 0.35, 0.65, 1.05];
+  const coneUpper = projected.map((v, i) => v + (horizonSpreads[i] ?? 1.05));
+  const coneLower = projected.map((v, i) => v - (horizonSpreads[i] ?? 1.05));
+
+  const coreActual: number[] =
+    productCoreSeries.length > 0 ? productCoreSeries.slice(-actual.length) : [];
+  const allVals = [...actual, ...coreActual, ...coneUpper, ...coneLower, targetMaxC, targetMinC];
+  const minVal = Math.floor((Math.min(...allVals) - 0.8) * 2) / 2;
+  const maxVal = Math.ceil((Math.max(...allVals) + 0.8) * 2) / 2;
+  const yTicks = buildNiceTicks(minVal, maxVal, 4);
 
   const width = 500;
-  const height = 165;
-  const padL = 36;
+  const height = 175;
+  const padL = 40;
   const padR = 18;
-  const padT = 14;
+  const padT = 16;
   const padB = 24;
   const innerW = width - padL - padR;
   const innerH = height - padT - padB;
 
-  const totalSteps = Math.max(2, actual.length - 1 + (projected.length - 1));
+  const totalSteps = Math.max(2, actual.length - 1 + Math.max(1, projected.length - 1));
   const xAt = (idx: number) => padL + (idx / totalSteps) * innerW;
   const yAt = (val: number) =>
     padT + innerH - ((val - minVal) / Math.max(1, maxVal - minVal)) * innerH;
@@ -261,11 +325,34 @@ export const AiForecastChart: React.FC<{
   const actualPoints = actual
     .map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`)
     .join(' ');
+  const corePoints =
+    coreActual.length > 1
+      ? coreActual
+          .map((v, i) => {
+            const alignedIdx = Math.max(0, actual.length - coreActual.length + i);
+            return `${xAt(alignedIdx).toFixed(1)},${yAt(v).toFixed(1)}`;
+          })
+          .join(' ')
+      : '';
 
   const projOffset = actual.length - 1;
   const projPoints = projected
     .map((v, i) => `${xAt(projOffset + i).toFixed(1)},${yAt(v).toFixed(1)}`)
     .join(' ');
+
+  const conePolygon =
+    projected.length > 1
+      ? [
+          ...coneUpper.map((v, i) => `${xAt(projOffset + i).toFixed(1)},${yAt(v).toFixed(1)}`),
+          ...coneLower
+            .slice()
+            .reverse()
+            .map((v, revIdx) => {
+              const i = coneLower.length - 1 - revIdx;
+              return `${xAt(projOffset + i).toFixed(1)},${yAt(v).toFixed(1)}`;
+            }),
+        ].join(' ')
+      : '';
 
   const projColor =
     forecast.risk_level === 'HIGH'
@@ -274,11 +361,61 @@ export const AiForecastChart: React.FC<{
         ? '#d97706'
         : '#059669';
 
+  const coneFill =
+    forecast.risk_level === 'HIGH'
+      ? 'rgba(225, 29, 72, 0.14)'
+      : forecast.risk_level === 'MODERATE'
+        ? 'rgba(217, 119, 6, 0.14)'
+        : 'rgba(5, 150, 105, 0.14)';
+
   const thresholdY = yAt(targetMaxC);
+  const lowThresholdY = yAt(targetMinC);
+  const nowX = xAt(projOffset);
+  const combinedSeries = [
+    ...actual.map((v, i) => ({
+      idx: i,
+      val: v,
+      isFuture: false,
+      label: i === actual.length - 1 ? 'NOW' : `-${(actual.length - 1 - i) * 5}m`,
+      spread: 0,
+    })),
+    ...projected.slice(1).map((v, i) => ({
+      idx: projOffset + 1 + i,
+      val: v,
+      isFuture: true,
+      label: i === 0 ? '+15m ML' : i === 1 ? '+30m ML' : '+60m ML',
+      spread: horizonSpreads[i + 1] ?? 1.05,
+    })),
+  ];
+  const hoveredPt = hoverIdx !== null ? combinedSeries[hoverIdx] : null;
 
   return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="h-40 w-full select-none">
-      {/* 8.0°C Upper GDP Threshold */}
+    <div className="relative w-full" onMouseLeave={() => setHoverIdx(null)}>
+      {hoveredPt && (
+        <div className="pointer-events-none absolute right-3 top-2 z-20 rounded-lg border border-slate-700 bg-slate-900/95 px-2.5 py-1.5 font-mono text-[11px] text-slate-100 shadow-lg">
+          <div className="font-bold text-sky-300">{hoveredPt.label}</div>
+          <div>
+            {hoveredPt.isFuture ? 'Projected: ' : 'Observed: '}
+            <b>{hoveredPt.val.toFixed(2)}°C</b>
+          </div>
+          {hoveredPt.isFuture && (
+            <div className="text-[10px] text-slate-300">
+              Band: {(hoveredPt.val - hoveredPt.spread).toFixed(1)}° – {(hoveredPt.val + hoveredPt.spread).toFixed(1)}°C
+            </div>
+          )}
+        </div>
+      )}
+      <svg viewBox={`0 0 ${width} ${height}`} className="h-44 w-full select-none">
+      {/* Safe Target Band Shading */}
+      <rect
+        x={padL}
+        y={thresholdY}
+        width={innerW}
+        height={Math.max(0, lowThresholdY - thresholdY)}
+        fill="rgba(16, 185, 129, 0.08)"
+      />
+
+      {/* Upper & Lower Target Limits */}
       <line
         x1={padL}
         y1={thresholdY}
@@ -294,12 +431,29 @@ export const AiForecastChart: React.FC<{
         textAnchor="end"
         className="fill-rose-600 text-[9px] font-mono font-semibold"
       >
-        {targetMaxC.toFixed(1)}°C LIMIT
+        {targetMaxC.toFixed(1)}°C MAX
       </text>
 
-      {/* Y Axis Ticks */}
-      {[2, 5, 8, 11].map((t) => {
-        if (t < minVal || t > maxVal) return null;
+      <line
+        x1={padL}
+        y1={lowThresholdY}
+        x2={width - padR}
+        y2={lowThresholdY}
+        stroke="rgba(37, 99, 235, 0.45)"
+        strokeDasharray="4 4"
+        strokeWidth="1"
+      />
+      <text
+        x={width - padR}
+        y={lowThresholdY - 4}
+        textAnchor="end"
+        className="fill-blue-700 text-[9px] font-mono font-semibold"
+      >
+        {targetMinC.toFixed(1)}°C MIN
+      </text>
+
+      {/* Dynamic Y Axis Ticks */}
+      {yTicks.map((t) => {
         const y = yAt(t);
         return (
           <g key={t}>
@@ -308,7 +462,7 @@ export const AiForecastChart: React.FC<{
               y1={y}
               x2={width - padR}
               y2={y}
-              stroke="rgba(148, 163, 184, 0.25)"
+              stroke="rgba(148, 163, 184, 0.22)"
             />
             <text
               x={padL - 6}
@@ -316,13 +470,27 @@ export const AiForecastChart: React.FC<{
               textAnchor="end"
               className="fill-slate-600 text-[10px] font-mono"
             >
-              {t}°
+              {t.toFixed(1)}°
             </text>
           </g>
         );
       })}
 
-      {/* Actual Line */}
+      {/* NOW Vertical Divider */}
+      <line
+        x1={nowX}
+        y1={padT}
+        x2={nowX}
+        y2={height - padB}
+        stroke="rgba(37, 99, 235, 0.45)"
+        strokeDasharray="3 3"
+        strokeWidth="1.2"
+      />
+
+      {/* Confidence Cone */}
+      {conePolygon && <polygon points={conePolygon} fill={coneFill} />}
+
+      {/* Actual Air Line */}
       <polyline
         fill="none"
         stroke="#2563eb"
@@ -331,6 +499,19 @@ export const AiForecastChart: React.FC<{
         strokeLinejoin="round"
         points={actualPoints}
       />
+
+      {/* Est. Product Core Line */}
+      {corePoints && (
+        <polyline
+          fill="none"
+          stroke="#7c3aed"
+          strokeWidth="2"
+          strokeDasharray="3 2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          points={corePoints}
+        />
+      )}
 
       {/* Forecast Dashed Line */}
       {projected.length > 1 && (
@@ -363,12 +544,12 @@ export const AiForecastChart: React.FC<{
         History
       </text>
       <text
-        x={xAt(projOffset)}
+        x={nowX}
         y={height - 6}
         textAnchor="middle"
         className="fill-blue-600 text-[10px] font-mono font-semibold"
       >
-        Now
+        NOW
       </text>
       {projected.length > 1 && (
         <>
@@ -398,7 +579,42 @@ export const AiForecastChart: React.FC<{
           </text>
         </>
       )}
+
+      {/* Hover Crosshair & Hit Targets */}
+      {hoveredPt && (
+        <g>
+          <line
+            x1={xAt(hoveredPt.idx)}
+            y1={padT}
+            x2={xAt(hoveredPt.idx)}
+            y2={height - padB}
+            stroke="rgba(15, 23, 42, 0.5)"
+            strokeDasharray="3 3"
+            strokeWidth="1"
+          />
+          <circle
+            cx={xAt(hoveredPt.idx)}
+            cy={yAt(hoveredPt.val)}
+            r="4.5"
+            fill={hoveredPt.isFuture ? projColor : '#2563eb'}
+            stroke="#ffffff"
+            strokeWidth="1.5"
+          />
+        </g>
+      )}
+      {combinedSeries.map((pt, i) => (
+        <rect
+          key={`fhit-${i}`}
+          x={xAt(pt.idx) - innerW / Math.max(4, combinedSeries.length * 2)}
+          y={padT}
+          width={innerW / Math.max(2, combinedSeries.length)}
+          height={innerH}
+          fill="transparent"
+          onMouseEnter={() => setHoverIdx(i)}
+        />
+      ))}
     </svg>
+    </div>
   );
 };
 

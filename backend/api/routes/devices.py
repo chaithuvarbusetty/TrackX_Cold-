@@ -33,6 +33,10 @@ class DeviceCreatePayload(BaseModel):
     target_min_c: float = Field(2.0, ge=-80.0, le=50.0)
     target_max_c: float = Field(8.0, ge=-80.0, le=60.0)
     sampling_interval_sec: int = Field(20, ge=5, le=3600)
+    reefer_class: Optional[str] = Field("HEAVY_TRAILER", max_length=32)
+    fuel_mode: Optional[str] = Field(None, max_length=16)
+    fuel_rate: Optional[float] = Field(None, ge=0.1, le=100.0)
+    tariff_inr: Optional[float] = Field(None, ge=1.0, le=500.0)
 
     @field_validator("vehicle_name", "cargo_type")
     @classmethod
@@ -50,6 +54,10 @@ class DeviceUpdatePayload(BaseModel):
     target_max_c: Optional[float] = Field(None, ge=-80.0, le=60.0)
     sampling_interval_sec: Optional[int] = Field(None, ge=5, le=3600)
     imei: Optional[str] = Field(None, min_length=8, max_length=24, pattern=r"^[A-Za-z0-9_-]+$")
+    reefer_class: Optional[str] = Field(None, max_length=32)
+    fuel_mode: Optional[str] = Field(None, max_length=16)
+    fuel_rate: Optional[float] = Field(None, ge=0.1, le=100.0)
+    tariff_inr: Optional[float] = Field(None, ge=1.0, le=500.0)
 
     @field_validator("vehicle_name", "cargo_type")
     @classmethod

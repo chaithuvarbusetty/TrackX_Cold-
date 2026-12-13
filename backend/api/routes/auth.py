@@ -16,6 +16,7 @@ from ...core.auth import (
     SESSION_TTL_SECONDS,
     authenticate_user,
     create_session_token,
+    get_request_user,
     hash_password,
     verify_session_token,
 )
@@ -33,6 +34,7 @@ class RegisterPayload(BaseModel):
     username: str = Field(..., min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_.-]+$")
     email: str = Field(..., min_length=5, max_length=120)
     password: str = Field(..., min_length=8, max_length=128)
+    invite_code: str | None = Field(None, max_length=64)
 
     @field_validator("email")
     @classmethod
@@ -94,7 +96,18 @@ async def login(payload: LoginPayload, request: Request, response: Response):
 
 @auth_router.post("/api/v1/auth/register", status_code=status.HTTP_201_CREATED)
 async def register(payload: RegisterPayload, request: Request, response: Response):
-    """Registers a new operator account with email, PBKDF2-SHA256 hashing, and signs in."""
+    """Registers a new operator account (requires admin session, valid invite code, or ALLOW_PUBLIC_SIGNUP=true)."""
+    allow_public = os.environ.get("ALLOW_PUBLIC_SIGNUP", "false").strip().lower() == "true"
+    expected_invite = os.environ.get("SIGNUP_INVITE_CODE", "").strip()
+    req_user = get_request_user(request)
+    is_admin = bool(req_user and req_user.get("role") == "admin")
+    has_invite = bool(expected_invite and payload.invite_code and hmac.compare_digest(payload.invite_code.strip(), expected_invite))
+    if not (allow_public or is_admin or has_invite):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Registration is invite-only. Contact an administrator.",
+        )
+
     uname = payload.username.strip()
     mail = payload.email.strip().lower()
     admin_user = os.environ.get("ADMIN_USERNAME", "admin").strip()
@@ -113,10 +126,10 @@ async def register(payload: RegisterPayload, request: Request, response: Respons
     pw_hash = hash_password(payload.password)
     try:
         created = coldchain_db.create_user(uname, mail, pw_hash, role="operator")
-    except Exception as exc:
+    except Exception:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Unable to create account: {exc}",
+            detail="Unable to create account. Please try again.",
         )
     token = create_session_token(created["username"], created["role"])
     is_https = (

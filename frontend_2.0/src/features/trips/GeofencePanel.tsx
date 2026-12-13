@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Plus, Shield, Trash2 } from 'lucide-react';
-import type { FleetTableRow, GeofenceRecord } from '../shared/types';
+import type { FleetTableRow, GeofenceRecord } from '../../shared/types';
 
 export interface GeofencePanelProps {
   geofences: GeofenceRecord[];
@@ -16,8 +16,9 @@ export interface GeofencePanelProps {
   gfRadius: string;
   setGfRadius: (v: string) => void;
   creatingGf: boolean;
+  gfError?: string | null;
   onCreateGeofence: (e: React.FormEvent) => void;
-  onDeleteGeofence: (id: number) => void;
+  onDeleteGeofence: (id: number) => Promise<void> | void;
 }
 
 export const GeofencePanel: React.FC<GeofencePanelProps> = ({
@@ -34,9 +35,24 @@ export const GeofencePanel: React.FC<GeofencePanelProps> = ({
   gfRadius,
   setGfRadius,
   creatingGf,
+  gfError,
   onCreateGeofence,
   onDeleteGeofence,
 }) => {
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+
+  const handleConfirmDelete = async (id: number) => {
+    setDeletingId(id);
+    try {
+      await onDeleteGeofence(id);
+      setConfirmDeleteId(null);
+    } catch {
+      // error displayed via gfError
+    } finally {
+      setDeletingId(null);
+    }
+  };
   return (
     <div className="space-y-4">
       <form
@@ -97,6 +113,11 @@ export const GeofencePanel: React.FC<GeofencePanelProps> = ({
       </form>
 
       <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
+        {gfError && (
+          <div className="bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-700 border-b border-rose-200">
+            {gfError}
+          </div>
+        )}
         {geofences.map((gf) => (
           <div
             key={gf.id}
@@ -112,14 +133,35 @@ export const GeofencePanel: React.FC<GeofencePanelProps> = ({
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => onDeleteGeofence(gf.id)}
-              aria-label={`Delete geofence ${gf.name}`}
-              className="rounded p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
-            >
-              <Trash2 className="h-4 w-4" />
-            </button>
+            {confirmDeleteId === gf.id ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={deletingId === gf.id}
+                  onClick={() => handleConfirmDelete(gf.id)}
+                  className="rounded bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-700 cursor-pointer disabled:opacity-50"
+                >
+                  {deletingId === gf.id ? 'Deleting...' : 'Confirm'}
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingId === gf.id}
+                  onClick={() => setConfirmDeleteId(null)}
+                  className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteId(gf.id)}
+                aria-label={`Delete geofence ${gf.name}`}
+                className="rounded p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            )}
           </div>
         ))}
       </div>

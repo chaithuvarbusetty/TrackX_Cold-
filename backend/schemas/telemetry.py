@@ -45,7 +45,15 @@ class TemperatureReading(BaseModel):
     ambient_temp_c: Optional[float] = Field(None, description="Ambient temperature (°C)")
     target_min_c: Optional[float] = Field(None, description="Lower cold chain threshold (°C)")
     target_max_c: Optional[float] = Field(None, description="Upper cold chain threshold (°C)")
+    cargo_type: Optional[str] = Field(None, description="Cargo classification")
     probe_connected: bool = Field(True, description="Hardware integrity check")
+
+
+class EnvironmentData(BaseModel):
+    humidity_pct: Optional[float] = Field(None, description="Relative humidity (%)")
+    co2_ppm: Optional[float] = Field(None, description="Carbon dioxide (ppm)")
+    pm25_ug_m3: Optional[float] = Field(None, description="Particulate matter PM2.5 (ug/m3)")
+    voc_alcohol: Optional[float] = Field(None, description="VOC alcohol proxy")
 
 
 class IMUData(BaseModel):
@@ -76,6 +84,7 @@ class RawTelemetryPacket(BaseModel):
     imu: IMUData = Field(default_factory=IMUData)
     tamper_switch_closed: bool = Field(True)
     power_network: Optional[PowerAndNetwork] = None
+    environment: Optional[EnvironmentData] = None
 
 
 class TemperatureTelemetryRequest(BaseModel):

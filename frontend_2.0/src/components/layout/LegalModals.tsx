@@ -162,8 +162,8 @@ export const OperationsFooter: React.FC<{
   onOpenTerms: () => void;
 }> = ({ onOpenPrivacy, onOpenTerms }) => {
   return (
-    <footer className="mt-12 border-t border-sky-400/20 bg-[#07182f]/95 py-6 text-xs text-slate-300">
-      <div className="mx-auto flex max-w-[1440px] flex-col items-center justify-between gap-4 px-6 sm:flex-row">
+    <footer className="mt-8 border-t border-sky-400/20 bg-[#07182f]/95 py-5 text-xs text-slate-300">
+      <div className="mx-auto flex max-w-[1680px] flex-col items-center justify-between gap-4 px-4 sm:px-6 lg:px-8 sm:flex-row">
         <div className="flex items-center gap-3">
           <span className="font-bold text-white">Cold<span className="text-sky-400">Chain</span> Operations</span>
           <span className="text-slate-600">|</span>

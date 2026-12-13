@@ -6,7 +6,7 @@ import {
   type SceneVisualState,
   type TemperatureBand,
   type TrafficDensity,
-} from '../three/ColdChainTruckScene';
+} from '../../three/ColdChainTruckScene';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -25,14 +25,16 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { isAudioMuted, setAudioMuted, playAlertTone } from '../utils/soundAlerts';
-import { formatCompassDirection, type StreetViewSyncContext } from '../utils/mapHelpers';
+import { isAudioMuted, setAudioMuted, playAlertTone } from '../../utils/soundAlerts';
+import { formatCompassDirection, type StreetViewSyncContext } from '../../utils/mapHelpers';
 
 export type Viewport3DMode = 'live' | 'thermal' | 'diagnostic' | 'replay';
 
 export interface Viewport3DTelemetryInput {
   callsign?: string;
   temperatureC?: number | null;
+  targetMinC?: number;
+  targetMaxC?: number;
   tempBand?: TemperatureBand;
   doorState?: DoorState;
   compressorActive?: boolean;
@@ -89,12 +91,14 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const temp = rawTemp !== null && rawTemp !== undefined && !isNaN(Number(rawTemp))
       ? Number(rawTemp)
       : null;
+    const minC = t.targetMinC ?? 2.0;
+    const maxC = t.targetMaxC ?? 8.0;
     const tempBand =
       t.tempBand ||
-      (temp === null ? 'optimal' : temp > 8.0 ? 'above_critical' : temp < 2.0 ? 'below_critical' : 'optimal');
-    const isAlert = t.isAlertActive ?? ((temp !== null && temp > 8.0) || t.doorState === 'open');
+      (temp === null ? 'optimal' : temp > maxC ? 'above_critical' : temp < minC ? 'below_critical' : 'optimal');
+    const isAlert = t.isAlertActive ?? ((temp !== null && (temp > maxC || temp < minC)) || t.doorState === 'open');
     return {
-      callsign: t.callsign || 'GW-001',
+      callsign: t.callsign || 'UNIT',
       accentHex: t.accentHex ?? 0x2563eb,
       temperatureC: temp ?? 5.0,
       tempBand,

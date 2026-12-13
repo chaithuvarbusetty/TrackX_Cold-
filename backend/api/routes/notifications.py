@@ -8,8 +8,9 @@ Enables 1-click native Web Push registration and zero-cost lock-screen alerts.
 """
 
 import json
-from fastapi import APIRouter, HTTPException, Body
+from fastapi import APIRouter, HTTPException, Body, Request
 from typing import Dict, Any, Optional
+from ...core.auth import get_request_user, scope_owner
 from ...services.push_service import push_service
 
 notifications_router = APIRouter(tags=["Notifications"])
@@ -24,38 +25,61 @@ async def get_vapid_public_key():
     }
 
 @notifications_router.get("/api/v1/notifications/mobiles")
-async def get_registered_mobiles():
-    """Lists all registered mobile devices for alert dispatch."""
+async def get_registered_mobiles(request: Request):
+    """Lists registered mobile devices for alert dispatch (scoped to owner for non-admin)."""
+    owner = scope_owner(get_request_user(request))
     mobiles = push_service.list_mobiles()
+    if owner is not None:
+        mobiles = [
+            m for m in mobiles
+            if m.get("recipient_name") == owner or m.get("phone_number") == owner
+        ]
     return {
         "count": len(mobiles),
         "mobiles": mobiles
     }
 
 @notifications_router.post("/api/v1/notifications/register")
-async def register_mobile_device(payload: Dict[str, Any] = Body(...)):
+async def register_mobile_device(request: Request, payload: Dict[str, Any] = Body(...)):
     """Registers a mobile phone number and push notification subscription."""
+    owner = scope_owner(get_request_user(request))
     phone = payload.get("phone_number")
     sub = payload.get("push_subscription")
     if (not phone or len(str(phone).strip()) < 7) and not sub:
         raise HTTPException(status_code=400, detail="A valid phone number or WebPush subscription is required.")
+    if owner is not None:
+        payload = dict(payload)
+        payload["recipient_name"] = owner
 
     res = push_service.register_mobile(payload)
     return res
 
 @notifications_router.post("/api/v1/notifications/webpush/subscribe")
-async def subscribe_webpush(payload: Dict[str, Any] = Body(...)):
+async def subscribe_webpush(request: Request, payload: Dict[str, Any] = Body(...)):
     """1-Click native browser Web Push registration endpoint."""
+    owner = scope_owner(get_request_user(request))
     sub = payload.get("push_subscription")
     if not sub or not isinstance(sub, dict) or not sub.get("endpoint"):
         raise HTTPException(status_code=400, detail="Valid W3C PushSubscription is required.")
+    if owner is not None:
+        payload = dict(payload)
+        payload["recipient_name"] = owner
 
     res = push_service.register_mobile(payload)
     return res
 
 @notifications_router.delete("/api/v1/notifications/mobiles/{phone_number}")
-async def unregister_mobile_device(phone_number: str):
-    """Unlinks a registered mobile phone or WebPush subscription."""
+async def unregister_mobile_device(phone_number: str, request: Request):
+    """Unlinks a registered mobile phone or WebPush subscription (owner or admin only)."""
+    user = get_request_user(request)
+    owner = scope_owner(user)
+    if owner is not None:
+        mobiles = push_service.list_mobiles()
+        target = next((m for m in mobiles if m.get("phone_number") == phone_number), None)
+        if not target:
+            raise HTTPException(status_code=404, detail="Mobile registration not found")
+        if target.get("recipient_name") != owner and target.get("phone_number") != owner:
+            raise HTTPException(status_code=403, detail="Not authorized to unlink this phone")
     deleted = push_service.delete_mobile(phone_number)
     return {
         "status": "ok" if deleted else "not_found",

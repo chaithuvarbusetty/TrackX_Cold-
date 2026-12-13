@@ -158,6 +158,16 @@ def compute_thermal_forecast(
     pred15 = round(current + slope * 15 * 0.85 * ambient_penalty, 2)
     pred30 = round(current + slope * 30 * 0.70 * ambient_penalty, 2)
     pred60 = round(current + slope * 60 * 0.52 * ambient_penalty, 2)
+    model_source = "Linear Drift"
+
+    try:
+        from ..ml.temp_predictor import predict_ml_horizons
+        ml_res = predict_ml_horizons(ordered)
+        if ml_res is not None:
+            pred15, pred30, pred60, ml_meta = ml_res
+            model_source = str(ml_meta.get("model_source") or "ML (HistGBM/Ridge)")
+    except Exception:
+        pass
 
     risk_pct = 8
     if current > target_max_c or current < target_min_c:
@@ -246,6 +256,7 @@ def compute_thermal_forecast(
         "minutes_to_breach": minutes_to_breach,
         "root_cause": root_cause,
         "contributing_factors": contributing_factors,
+        "model_source": model_source,
         "recommendation": recommendation
     }
 
